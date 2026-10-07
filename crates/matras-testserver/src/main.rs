@@ -28,7 +28,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
+
+mod gomon;
 
 const ME: &str = "uuuuuuuuuuuuuuuuuuuuuuuume";
 const LENA: &str = "uuuuuuuuuuuuuuuuuuuuuulena";
@@ -72,20 +74,26 @@ struct Db {
 struct App {
     db: Mutex<Db>,
     events: broadcast::Sender<Value>,
-    seq: AtomicI64,
     conn: AtomicI64,
+    /// The emulated `ru.corp.comms` plugin and gomon media API.
+    gomon: Mutex<gomon::Calls>,
+    /// `/v1/events` cursor; bumped on every call change.
+    cursor: watch::Sender<i64>,
+    http: reqwest::Client,
+    /// This server's own origin, which join URLs (and so the media API) use.
+    public_url: String,
+    livekit_url: String,
 }
 
 impl App {
-    /// Broadcasts an event with the server's own monotonic sequence, which the
-    /// client validates strictly.
+    /// Broadcasts an event. Each socket stamps its own monotonic sequence,
+    /// which the client validates strictly; `broadcast.user_id` limits it to
+    /// that user's sockets, as on the real server.
     fn emit(&self, event: &str, data: Value, broadcast_: Value) {
-        let seq = self.seq.fetch_add(1, Ordering::SeqCst);
         let _ = self.events.send(json!({
             "event": event,
             "data": data,
             "broadcast": broadcast_,
-            "seq": seq,
         }));
     }
 
@@ -315,12 +323,19 @@ fn membership(channel_id: &str, unread: i64, mentions: i64) -> Value {
 
 // ────────────────────────────────────────────────────────────── handlers
 
-async fn login(State(app): State<Arc<App>>) -> Response {
-    let _ = &app;
+/// Any password; the login name picks the account (`lena`, `mikk`, `sara`,
+/// anything else is Anton), so a second client can be somebody else.
+async fn login(Json(body): Json<Value>) -> Response {
+    let uid = match body["login_id"].as_str().unwrap_or_default() {
+        "lena" => LENA,
+        "mikk" => MIKK,
+        "sara" => SARA,
+        _ => ME,
+    };
     let mut headers = HeaderMap::new();
     // The token comes back in a *header*, not the body.
-    headers.insert("Token", "test-session-token".parse().unwrap());
-    (headers, Json(user(ME))).into_response()
+    headers.insert("Token", format!("tok-{uid}").parse().unwrap());
+    (headers, Json(user(uid))).into_response()
 }
 
 async fn client_config() -> Json<Value> {
@@ -343,8 +358,8 @@ async fn empty_array() -> Json<Value> {
     Json(json!([]))
 }
 
-async fn me() -> Json<Value> {
-    Json(user(ME))
+async fn me(headers: HeaderMap) -> Json<Value> {
+    Json(user(&gomon::mm_user(&headers)))
 }
 
 async fn my_teams() -> Json<Value> {
@@ -685,25 +700,31 @@ async fn search_posts(State(app): State<Arc<App>>, Json(body): Json<Value>) -> J
 
 // ────────────────────────────────────────────────────────────── websocket
 
-async fn websocket(ws: WebSocketUpgrade, State(app): State<Arc<App>>) -> Response {
-    ws.on_upgrade(move |socket| handle_socket(socket, app))
+async fn websocket(
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+    State(app): State<Arc<App>>,
+) -> Response {
+    let uid = gomon::mm_user(&headers);
+    ws.on_upgrade(move |socket| handle_socket(socket, app, uid))
 }
 
-async fn handle_socket(socket: WebSocket, app: Arc<App>) {
+async fn handle_socket(socket: WebSocket, app: Arc<App>, uid: String) {
     use futures_util::{SinkExt, StreamExt};
     let (mut sink, mut source) = socket.split();
 
     let conn_id = id("w", app.conn.fetch_add(1, Ordering::SeqCst));
     let mut events = app.events.subscribe();
 
-    // `hello` is always sequence 0 of a stream.
-    app.seq.store(0, Ordering::SeqCst);
+    // `hello` is always sequence 0 of a stream, and each stream counts alone.
+    let mut seq = 0i64;
     let hello = json!({
         "event": "hello",
         "data": {"connection_id": conn_id, "server_version": "11.11.0.test"},
         "broadcast": {},
-        "seq": app.seq.fetch_add(1, Ordering::SeqCst),
+        "seq": seq,
     });
+    seq += 1;
     if sink
         .send(Message::Text(hello.to_string().into()))
         .await
@@ -715,7 +736,13 @@ async fn handle_socket(socket: WebSocket, app: Arc<App>) {
     loop {
         tokio::select! {
             event = events.recv() => {
-                let Ok(event) = event else { continue };
+                let Ok(mut event) = event else { continue };
+                let to = event["broadcast"]["user_id"].as_str().unwrap_or_default();
+                if !to.is_empty() && to != uid {
+                    continue;
+                }
+                event["seq"] = json!(seq);
+                seq += 1;
                 if sink.send(Message::Text(event.to_string().into())).await.is_err() {
                     return;
                 }
@@ -851,14 +878,23 @@ async fn colleague(app: Arc<App>) {
 #[tokio::main]
 async fn main() {
     let (events, _) = broadcast::channel(256);
+    let address =
+        std::env::var("MM_TESTSERVER_ADDR").unwrap_or_else(|_| "127.0.0.1:8065".to_string());
     let app = Arc::new(App {
         db: Mutex::new(Db::default()),
         events,
-        seq: AtomicI64::new(0),
         conn: AtomicI64::new(1),
+        gomon: Mutex::default(),
+        cursor: watch::channel(0).0,
+        http: reqwest::Client::new(),
+        public_url: format!("http://{address}"),
+        livekit_url: std::env::var("LIVEKIT_URL")
+            .unwrap_or_else(|_| "ws://127.0.0.1:7880".to_string()),
     });
     seed(&app);
+    gomon::seed(&app);
     tokio::spawn(colleague(app.clone()));
+    tokio::spawn(gomon::ring_later(app.clone()));
 
     let api = Router::new()
         .route("/users/login", post(login))
@@ -904,8 +940,7 @@ async fn main() {
 
     // Request logging: without it there is no way to tell "the client never
     // asked" from "the server answered wrongly", which is most of debugging.
-    let router = Router::new()
-        .nest("/api/v4", api)
+    let router = gomon::routes(api)
         .with_state(app)
         .layer(middleware::from_fn(|req: Request, next: Next| async move {
             let method = req.method().clone();
@@ -915,8 +950,6 @@ async fn main() {
             response
         }));
 
-    let address =
-        std::env::var("MM_TESTSERVER_ADDR").unwrap_or_else(|_| "127.0.0.1:8065".to_string());
     let listener = tokio::net::TcpListener::bind(&address).await.unwrap();
     println!("fake Mattermost on http://{address} — any username and password will do");
     axum::serve(listener, router).await.unwrap();
