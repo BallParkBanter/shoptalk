@@ -236,6 +236,8 @@ pub struct ActiveCall {
     /// track carries the picture again when it comes back.
     /// With the track sid: a rejoin can briefly show an old and a new one.
     pub remote_video: HashMap<String, (String, Arc<gomon::TrackRemote>)>,
+    /// Sids of the remote audio tracks already being played.
+    pub playing: HashSet<String>,
 }
 
 /// One remote connection in a call.

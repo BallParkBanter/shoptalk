@@ -6744,6 +6744,20 @@ fn resync(ui: &Rc<Ui>) {
     );
 }
 
+/// Every visible popover under `widget`.
+fn open_popovers(widget: &gtk::Widget) -> Vec<gtk::Widget> {
+    let mut found = Vec::new();
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if c.is::<gtk::Popover>() && c.is_visible() {
+            found.push(c.clone());
+        }
+        found.extend(open_popovers(&c));
+        child = c.next_sibling();
+    }
+    found
+}
+
 /// `MATRAS_SCREENSHOT=out.png` renders the window to a file and exits.
 ///
 /// Wayland will not let anything screenshot another process's window, but a
@@ -6777,11 +6791,39 @@ fn screenshot_and_quit(window: &adw::ApplicationWindow) {
                 let paintable = gtk::WidgetPaintable::new(Some(&window));
                 let snapshot = gtk::Snapshot::new();
                 paintable.snapshot(&snapshot, window.width() as f64, window.height() as f64);
+                // Open popovers are surfaces of their own, which the window
+                // does not paint: draw them on top where they sit.
+                for popover in open_popovers(window.upcast_ref()) {
+                    let Some(at) =
+                        popover.compute_point(&window, &gtk::graphene::Point::new(0.0, 0.0))
+                    else {
+                        continue;
+                    };
+                    // The compositor slides a popover back inside the window;
+                    // GTK's own idea of where it is does not.
+                    let x = at
+                        .x()
+                        .min((window.width() - popover.width()) as f32)
+                        .max(0.0);
+                    snapshot.save();
+                    snapshot.translate(&gtk::graphene::Point::new(x, at.y()));
+                    gtk::WidgetPaintable::new(Some(&popover)).snapshot(
+                        &snapshot,
+                        popover.width() as f64,
+                        popover.height() as f64,
+                    );
+                    snapshot.restore();
+                }
                 let texture = snapshot.to_node().and_then(|node| {
-                    window
-                        .native()
-                        .and_then(|n| n.renderer())
-                        .map(|r| r.render_texture(&node, None))
+                    window.native().and_then(|n| n.renderer()).map(|r| {
+                        let all = gtk::graphene::Rect::new(
+                            0.0,
+                            0.0,
+                            window.width() as f32,
+                            window.height() as f32,
+                        );
+                        r.render_texture(&node, Some(&all))
+                    })
                 });
                 let Some(texture) = texture else {
                     // Next frame, then.

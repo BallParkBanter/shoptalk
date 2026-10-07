@@ -35,11 +35,11 @@ pub struct Frame {
 }
 
 #[cfg(feature = "video")]
-pub use pipe::{pick_screen, VideoSender};
+pub use pipe::{cameras, pick_screen, VideoSender};
 
 #[cfg(not(feature = "video"))]
 pub use stub::{
-    labelled, pick_screen, pip, preview, show_remote, Feed, Pip, RemoteView, VideoSender,
+    cameras, labelled, pick_screen, pip, preview, show_remote, Feed, Pip, RemoteView, VideoSender,
 };
 
 /// One decoded video, shown in as many pictures as want it — the corner
@@ -97,6 +97,12 @@ impl Feed {
             }
         });
         feed
+    }
+
+    /// Tells feeds apart: a tile showing an old feed of the same person
+    /// stays blank, because nothing paints that feed any more.
+    pub fn id(&self) -> usize {
+        std::rc::Rc::as_ptr(&self.0) as usize
     }
 
     pub fn attach(&self, picture: &gtk::Picture) {
@@ -298,10 +304,16 @@ mod stub {
         ) -> Result<VideoSender, String> {
             Err(UNAVAILABLE.into())
         }
+
+        pub fn answer_keyframe_requests(&self, _requests: Arc<tokio::sync::Notify>) {}
     }
 
     pub async fn pick_screen() -> Result<(u32, std::os::fd::OwnedFd), String> {
         Err(UNAVAILABLE.into())
+    }
+
+    pub fn cameras() -> Vec<(String, String)> {
+        Vec::new()
     }
 
     pub struct RemoteView(());
@@ -316,6 +328,10 @@ mod stub {
     pub struct Feed(());
 
     impl Feed {
+        pub fn id(&self) -> usize {
+            0
+        }
+
         pub fn attach(&self, _picture: &gtk::Picture) {}
     }
 
@@ -490,6 +506,28 @@ mod pipe {
             })
         }
 
+        /// Answers the SFU's keyframe requests (a new subscriber's PLI) with
+        /// a keyframe from the encoder, instead of leaving that subscriber
+        /// grey until the next scheduled one.
+        pub fn answer_keyframe_requests(&self, requests: Arc<tokio::sync::Notify>) {
+            let Ok(sink) = element::<gst_app::AppSink>(&self.pipeline, "out") else {
+                return;
+            };
+            let sink = sink.downgrade();
+            runtime::runtime().spawn(async move {
+                loop {
+                    requests.notified().await;
+                    let Some(sink) = sink.upgrade() else { return };
+                    tracing::debug!("keyframe requested");
+                    sink.send_event(
+                        gst_video::UpstreamForceKeyUnitEvent::builder()
+                            .all_headers(true)
+                            .build(),
+                    );
+                }
+            });
+        }
+
         /// The self-view frames; there is one taker.
         pub fn take_preview(&mut self) -> Option<async_channel::Receiver<Frame>> {
             self.preview.take()
@@ -604,41 +642,56 @@ mod pipe {
     }
 
     /// The first camera GStreamer can really open.
+    fn camera_source() -> Result<String, String> {
+        // `MATRAS_CAMERA=videotestsrc is-live=true` for a machine with none.
+        if let Ok(source) = std::env::var("MATRAS_CAMERA") {
+            return Ok(source);
+        }
+        cameras()
+            .into_iter()
+            .next()
+            .map(|(_, source)| source)
+            .ok_or_else(|| "no camera is available".to_string())
+    }
+
+    /// The cameras GStreamer can really open: a name to show, and the source
+    /// element to put in a pipeline.
     ///
     /// `v4l2src` on its own takes `/dev/video0`, which on a phone is as likely
     /// to be an ISP node as a camera — the PinePhone Pro answers there with
     /// "not a capture device". The device monitor asks the v4l2, libcamera and
     /// PipeWire providers what is actually attached instead of guessing.
-    fn camera_source() -> Result<String, String> {
-        init()?;
-        // `MATRAS_CAMERA=videotestsrc is-live=true` for a machine with none.
-        if let Ok(source) = std::env::var("MATRAS_CAMERA") {
-            return Ok(source);
+    pub fn cameras() -> Vec<(String, String)> {
+        if init().is_err() {
+            return Vec::new();
         }
         let monitor = gst::DeviceMonitor::new();
-        monitor
-            .add_filter(Some("Video/Source"), None)
-            .ok_or("could not look for a camera")?;
-        monitor.start().map_err(|e| e.to_string())?;
-        let device = monitor.devices().into_iter().next();
-        monitor.stop();
-        let device = device.ok_or("no camera is available")?;
-        let factory = device
-            .create_element(None)
-            .map_err(|e| e.to_string())?
-            .factory()
-            .ok_or("the camera would not open")?
-            .name()
-            .to_string();
-        // Only v4l2 needs the node spelled out; libcamera and PipeWire sources
-        // address the camera themselves.
-        match device
-            .properties()
-            .and_then(|p| p.get::<String>("device.path").ok())
-        {
-            Some(path) => Ok(format!("{factory} device={path}")),
-            None => Ok(factory),
+        if monitor.add_filter(Some("Video/Source"), None).is_none() || monitor.start().is_err() {
+            return Vec::new();
         }
+        let devices = monitor.devices();
+        monitor.stop();
+        devices
+            .into_iter()
+            .filter_map(|device| {
+                let factory = device
+                    .create_element(None)
+                    .ok()?
+                    .factory()?
+                    .name()
+                    .to_string();
+                // Only v4l2 needs the node spelled out; libcamera and
+                // PipeWire sources address the camera themselves.
+                let source = match device
+                    .properties()
+                    .and_then(|p| p.get::<String>("device.path").ok())
+                {
+                    Some(path) => format!("{factory} device={path}"),
+                    None => factory,
+                };
+                Some((device.display_name().to_string(), source))
+            })
+            .collect()
     }
 
     /// The second branch of an outgoing pipeline's `tee`: a small RGBA copy

@@ -87,6 +87,7 @@ pub struct CallStage {
     strip_scroller: gtk::ScrolledWindow,
     grid: gtk::FlowBox,
     menu: gtk::gio::Menu,
+    more: gtk::MenuButton,
     actions: gtk::gio::SimpleActionGroup,
     mute: gtk::Button,
     camera: gtk::Button,
@@ -323,6 +324,7 @@ impl CallStage {
             strip_scroller,
             grid,
             menu,
+            more: more.clone(),
             actions,
             mute,
             camera,
@@ -434,6 +436,11 @@ impl CallStage {
         }
     }
 
+    /// Opens the "more" menu, as a click would (`MATRAS_AUTOCALL=…:menu`).
+    pub fn popup_menu(&self) {
+        self.more.popup();
+    }
+
     pub fn is_open(&self) -> bool {
         self.widget.is_visible()
     }
@@ -532,7 +539,10 @@ impl CallStage {
         let signature = {
             let mut hash = DefaultHasher::new();
             for t in &view.tiles {
-                (&t.key, &t.name, &t.user_id, t.feed.is_some()).hash(&mut hash);
+                // The feed itself, not whether there is one: a camera that
+                // came back is a new feed, and a tile still attached to the
+                // old one stays blank.
+                (&t.key, &t.name, &t.user_id, t.feed.as_ref().map(Feed::id)).hash(&mut hash);
                 (t.muted, t.hand).hash(&mut hash);
             }
             (spotlit, self.layout.get(), self.pinned.borrow().clone()).hash(&mut hash);

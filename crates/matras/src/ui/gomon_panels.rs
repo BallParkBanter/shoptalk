@@ -433,6 +433,9 @@ struct Ext {
     phone_dir: gtk::Box,
     phone_error: gtk::Label,
     phone_legs: gtk::Box,
+    /// Tones into the call, while a phone line is up (`phone.tsx` `Tones`).
+    phone_tones: gtk::Box,
+    phone_sent: gtk::Label,
 
     // header and overlays
     chat_badge: gtk::Label,
@@ -714,6 +717,32 @@ impl Ui {
         phone_page.append(&phone_only_host);
         phone_page.append(&section("Телефонные линии"));
         phone_page.append(&phone_legs);
+        // Tones: an extension or a voice menu on the other end. LiveKit SIP
+        // turns them into RFC 4733 events on every phone line of the room.
+        let phone_tones = vbox(6);
+        phone_tones.set_visible(false);
+        phone_tones.append(&section("Тональный набор"));
+        let phone_sent = dim("");
+        let keypad = gtk::Grid::builder()
+            .row_spacing(6)
+            .column_spacing(6)
+            .halign(gtk::Align::Start)
+            .build();
+        for (i, key) in "123456789*0#".chars().enumerate() {
+            let k = gtk::Button::builder()
+                .label(key.to_string())
+                .width_request(56)
+                .build();
+            k.add_css_class("circular");
+            k.connect_clicked({
+                let ui = self.clone();
+                move |_| ui.send_tone(key)
+            });
+            keypad.attach(&k, (i % 3) as i32, (i / 3) as i32, 1, 1);
+        }
+        phone_tones.append(&keypad);
+        phone_tones.append(&phone_sent);
+        phone_page.append(&phone_tones);
         stack.add_titled(&scrolled(&phone_page), Some("phone"), "Телефон");
 
         stack.connect_visible_child_name_notify({
@@ -893,6 +922,8 @@ impl Ui {
             phone_dir,
             phone_error,
             phone_legs,
+            phone_tones,
+            phone_sent,
             chat_badge,
             people_badge,
             rec,
@@ -2418,6 +2449,7 @@ impl Ui {
         let me = ext
             .cur()
             .and_then(|cur| call.connection(&cur.me)?.principal_id.clone());
+        ext.phone_tones.set_visible(!active.is_empty());
         for l in active {
             legs.append(&self.leg_row(l, call.moderator(), me.as_deref()));
         }
@@ -2427,6 +2459,29 @@ impl Ui {
                 legs.append(&self.leg_row(l, call.moderator(), me.as_deref()));
             }
         }
+    }
+
+    /// One keypad key as a DTMF tone to the phone lines.
+    fn send_tone(self: &Rc<Self>, key: char) {
+        let Some(session) = self.state.borrow().call.as_ref().map(|c| c.session.clone()) else {
+            return;
+        };
+        let ui = self.clone();
+        runtime::spawn(
+            async move { session.send_dtmf(key).await },
+            move |result| match result {
+                Ok(()) => {
+                    // The last 16 keys, as the mobile keypad shows them.
+                    if let Some(ext) = ui.ext() {
+                        let sent = format!("{}{key}", ext.phone_sent.text());
+                        let skip = sent.chars().count().saturating_sub(16);
+                        ext.phone_sent
+                            .set_text(&sent.chars().skip(skip).collect::<String>());
+                    }
+                }
+                Err(e) => ui.toast(&format!("Не удалось отправить тон: {}", human_error(&e))),
+            },
+        );
     }
 
     fn leg_row(self: &Rc<Self>, l: &Leg, moderator: bool, me: Option<&str>) -> gtk::Box {

@@ -22,6 +22,7 @@ use gomon::{CallSession, CallUpdate};
 use mattermost_api::Client;
 
 #[path = "../src/audio.rs"]
+#[allow(dead_code)] // device switching is the app's
 mod audio;
 #[path = "../src/runtime.rs"]
 #[allow(dead_code)] // the example only needs the Tokio handle
@@ -83,7 +84,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "joined"
         );
 
-        let audio = audio::AudioIo::start(session.clone()).map_err(std::io::Error::other)?;
+        let audio =
+            audio::AudioIo::start(session.clone(), None, None).map_err(std::io::Error::other)?;
         if !extras.contains("mute") {
             audio.set_track(session.unmute().await?);
             tracing::info!("unmuted; microphone is live");
@@ -93,14 +95,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let source = std::env::var("MATRAS_CAMERA")
                 .unwrap_or_else(|_| "videotestsrc is-live=true pattern=ball".into());
             let track = session.start_video(640, 480).await?;
-            senders.push(video::VideoSender::from_source(track, &source)?);
+            let sender = video::VideoSender::from_source(track.clone(), &source)?;
+            sender.answer_keyframe_requests(session.keyframe_requests(&track));
+            senders.push(sender);
             tracing::info!("camera is live");
         }
         if extras.contains("screen") {
             let source = std::env::var("MATRAS_SCREEN")
                 .unwrap_or_else(|_| "videotestsrc is-live=true pattern=smpte".into());
             let track = session.start_screen_share(1280, 720).await?;
-            senders.push(video::VideoSender::from_source(track, &source)?);
+            let sender = video::VideoSender::from_source(track.clone(), &source)?;
+            sender.answer_keyframe_requests(session.keyframe_requests(&track));
+            senders.push(sender);
             tracing::info!("screen share is live");
         }
         Ok::<_, Box<dyn std::error::Error>>((session, audio, senders))

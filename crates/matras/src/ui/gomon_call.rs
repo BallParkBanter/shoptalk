@@ -16,6 +16,7 @@ use gomon::proto::{DisconnectReason, ParticipantInfo, TrackSource};
 use gomon::{CallSession, CallUpdate, ServerMsg};
 use gtk::glib;
 
+use super::gomon_panels::human_error;
 use super::gomon_stage::{StageAction, StageView, Tile};
 use super::{call_dock::HostAction, Ui};
 use crate::audio::AudioIo;
@@ -37,8 +38,20 @@ pub(super) struct Incoming {
 thread_local! {
     /// A join is in flight; a second tap must not open a second session.
     static JOINING: Cell<bool> = const { Cell::new(false) };
+    /// The chosen devices, `None` for the system's default.
+    static DEVICES: std::cell::RefCell<Devices> = std::cell::RefCell::default();
+    /// The "more" menu's device section, refilled when the stage opens.
+    static DEVICE_MENU: std::cell::RefCell<Option<gtk::gio::Menu>> = const { std::cell::RefCell::new(None) };
     /// What `MATRAS_AUTOCALL` turns on once the first call is joined.
     static AUTO: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[derive(Default)]
+struct Devices {
+    mic: Option<String>,
+    speakers: Option<String>,
+    /// A GStreamer source, as `video::cameras` gives it.
+    camera: Option<String>,
 }
 
 /// Identifies this app run to the media API, which tells a rejoin from a
@@ -131,7 +144,10 @@ impl Ui {
                     Ok(session) => ui.call_joined(session, channel_id, false),
                     Err(e) => {
                         tracing::warn!(error = %e, "could not join the call");
-                        ui.toast(&format!("Не удалось подключиться к звонку: {e}"));
+                        ui.toast(&format!(
+                            "Не удалось подключиться к звонку: {}",
+                            human_error(&e)
+                        ));
                     }
                 }
             },
@@ -148,7 +164,10 @@ impl Ui {
             super::android_context::ensure(&surface);
             super::android_permissions::ensure_record_audio(&surface);
         }
-        let audio = match AudioIo::start(session.clone()) {
+        let audio = DEVICES.with_borrow(|d| {
+            AudioIo::start(session.clone(), d.mic.as_deref(), d.speakers.as_deref())
+        });
+        let audio = match audio {
             Ok(audio) => audio,
             Err(e) => {
                 tracing::warn!(error = %e, "audio failed to start; leaving the call");
@@ -177,6 +196,7 @@ impl Ui {
                 host: false,
                 reconnecting: false,
                 remote_video: Default::default(),
+                playing: Default::default(),
                 session: session.clone(),
             });
         }
@@ -243,6 +263,9 @@ impl Ui {
             if flags.contains("stage") {
                 self.set_stage_open(true);
             }
+            if flags.contains("menu") {
+                self.stage.popup_menu();
+            }
         }
     }
 
@@ -265,7 +288,7 @@ impl Ui {
         });
     }
 
-    /// Development: `MATRAS_AUTOCALL=<channel id>[:mic,camera,screen,hand,stage]`
+    /// Development: `MATRAS_AUTOCALL=<channel id>[:mic,camera,screen,hand,stage,menu]`
     /// joins (or starts) that channel's call at startup and switches those
     /// on — how a live call is exercised and screenshotted with no one at
     /// the keyboard.
@@ -330,13 +353,19 @@ impl Ui {
                             call.audio.set_track(track);
                         }
                     }
-                    Err(e) => ui.toast(&format!("Не удалось включить микрофон: {e}")),
+                    Err(e) => ui.toast(&format!(
+                        "Не удалось включить микрофон: {}",
+                        human_error(&e)
+                    )),
                 },
             );
         } else {
             runtime::spawn(async move { session.mute().await }, move |result| {
                 if let Err(e) = result {
-                    ui.toast(&format!("Не удалось выключить микрофон: {e}"));
+                    ui.toast(&format!(
+                        "Не удалось выключить микрофон: {}",
+                        human_error(&e)
+                    ));
                 }
             });
         }
@@ -367,6 +396,7 @@ impl Ui {
         // headless session does not have.
         let fake = std::env::var("MATRAS_SCREEN").ok();
         let ui = self.clone();
+        let keyframes = session.clone();
         runtime::spawn(
             async move {
                 // The portal picker comes first: there is no point announcing a
@@ -382,12 +412,18 @@ impl Ui {
                 Ok::<_, String>((track, picked))
             },
             move |result| {
-                let sender = result.and_then(|(track, picked)| match picked {
-                    Some((node_id, fd)) => video::VideoSender::screen(track, node_id, fd),
-                    None => video::VideoSender::from_source(
-                        track,
-                        &std::env::var("MATRAS_SCREEN").unwrap_or_default(),
-                    ),
+                let sender = result.and_then(|(track, picked)| {
+                    let sender = match picked {
+                        Some((node_id, fd)) => {
+                            video::VideoSender::screen(track.clone(), node_id, fd)
+                        }
+                        None => video::VideoSender::from_source(
+                            track.clone(),
+                            &std::env::var("MATRAS_SCREEN").unwrap_or_default(),
+                        ),
+                    }?;
+                    sender.answer_keyframe_requests(keyframes.keyframe_requests(&track));
+                    Ok(sender)
                 });
                 match sender {
                     Ok(mut sender) => {
@@ -423,12 +459,19 @@ impl Ui {
             return;
         }
         let ui = self.clone();
+        let keyframes = session.clone();
         runtime::spawn(
             async move { session.start_video(640, 480).await },
             move |result| {
-                let sender = result
-                    .map_err(|e| e.to_string())
-                    .and_then(video::VideoSender::camera);
+                let chosen = DEVICES.with_borrow(|d| d.camera.clone());
+                let sender = result.map_err(|e| e.to_string()).and_then(|track| {
+                    let sender = match &chosen {
+                        Some(source) => video::VideoSender::from_source(track.clone(), source),
+                        None => video::VideoSender::camera(track.clone()),
+                    }?;
+                    sender.answer_keyframe_requests(keyframes.keyframe_requests(&track));
+                    Ok(sender)
+                });
                 match sender {
                     Ok(mut sender) => {
                         ui.show_local("camera", &mut sender);
@@ -464,7 +507,7 @@ impl Ui {
             async move { session.raise_hand(raise).await },
             move |result| {
                 if let Err(e) = result {
-                    ui.toast(&format!("Не получилось: {e}"));
+                    ui.toast(&format!("Не получилось: {}", human_error(&e)));
                 }
             },
         );
@@ -479,7 +522,10 @@ impl Ui {
             async move { session.react(&reaction).await },
             move |result| {
                 if let Err(e) = result {
-                    ui.toast(&format!("Не удалось отправить реакцию: {e}"));
+                    ui.toast(&format!(
+                        "Не удалось отправить реакцию: {}",
+                        human_error(&e)
+                    ));
                 }
             },
         );
@@ -509,7 +555,7 @@ impl Ui {
             },
             move |result| {
                 if let Err(e) = result {
-                    ui.toast(&format!("Не получилось: {e}"));
+                    ui.toast(&format!("Не получилось: {}", human_error(&e)));
                 }
             },
         );
@@ -554,8 +600,115 @@ impl Ui {
 
     // --------------------------------------------------------------- stage
 
+    /// The "more" menu's devices: microphone, speakers, camera. Listed each
+    /// time the stage opens, since devices come and go.
+    fn refresh_device_menu(self: &Rc<Self>) {
+        let section = DEVICE_MENU.with_borrow_mut(|slot| {
+            if let Some(menu) = slot {
+                return menu.clone();
+            }
+            let menu = gtk::gio::Menu::new();
+            self.stage.menu().append_section(Some("Устройства"), &menu);
+            for name in ["mic", "speakers", "camera-device"] {
+                let action = gtk::gio::SimpleAction::new_stateful(
+                    name,
+                    Some(&String::static_variant_type()),
+                    &String::new().to_variant(),
+                );
+                action.connect_activate({
+                    let ui = Rc::downgrade(self);
+                    move |action, value| {
+                        let (Some(ui), Some(value)) =
+                            (ui.upgrade(), value.and_then(|v| v.get::<String>()))
+                        else {
+                            return;
+                        };
+                        action.set_state(&value.to_variant());
+                        ui.choose_device(action.name().as_str(), value);
+                    }
+                });
+                self.stage.actions().add_action(&action);
+            }
+            *slot = Some(menu.clone());
+            menu
+        });
+        section.remove_all();
+        let list = |title: &str, action: &str, items: Vec<(String, String)>| {
+            let sub = gtk::gio::Menu::new();
+            sub.append(Some("По умолчанию"), Some(&format!("call.{action}::")));
+            for (label, value) in items {
+                let item = gtk::gio::MenuItem::new(Some(&label), None);
+                item.set_action_and_target_value(
+                    Some(&format!("call.{action}")),
+                    Some(&value.to_variant()),
+                );
+                sub.append_item(&item);
+            }
+            section.append_submenu(Some(title), &sub);
+        };
+        let names = |input| -> Vec<(String, String)> {
+            crate::audio::device_names(input)
+                .into_iter()
+                .map(|n| (n.clone(), n))
+                .collect()
+        };
+        let (mics, speakers, cameras) = (names(true), names(false), video::cameras());
+        tracing::debug!(
+            mics = mics.len(),
+            speakers = speakers.len(),
+            cameras = cameras.len(),
+            "devices"
+        );
+        list("Микрофон", "mic", mics);
+        list("Динамик", "speakers", speakers);
+        if cfg!(feature = "video") {
+            list("Камера", "camera-device", cameras);
+        }
+    }
+
+    /// A device was picked: remember it, and move the running call to it.
+    fn choose_device(self: &Rc<Self>, which: &str, value: String) {
+        let value = (!value.is_empty()).then_some(value);
+        DEVICES.with_borrow_mut(|d| match which {
+            "mic" => d.mic = value,
+            "speakers" => d.speakers = value,
+            _ => d.camera = value,
+        });
+        if which == "camera-device" {
+            // A running camera restarts on the new one; the track, and so
+            // what everyone else subscribed to, stays the same.
+            let on = self
+                .state
+                .borrow()
+                .call
+                .as_ref()
+                .is_some_and(|c| c.camera.is_some());
+            if on {
+                if let Some(call) = self.state.borrow_mut().call.as_mut() {
+                    call.camera = None;
+                }
+                self.local_views.borrow_mut().remove("camera");
+                self.toggle_camera();
+            }
+            return;
+        }
+        let result = DEVICES.with_borrow(|d| {
+            self.state
+                .borrow_mut()
+                .call
+                .as_mut()
+                .map(|c| c.audio.switch(d.mic.as_deref(), d.speakers.as_deref()))
+        });
+        if let Some(Err(e)) = result {
+            self.toast(&format!("Не удалось переключить устройство: {e}"));
+        }
+    }
+
     pub(super) fn set_stage_open(self: &Rc<Self>, open: bool) {
         let open = open && self.state.borrow().call.is_some();
+        if open {
+            self.refresh_device_menu();
+        }
         self.stage.set_open(open);
         // The stage shows every video itself; the corner would be a repeat.
         self.videos
@@ -795,6 +948,18 @@ impl Ui {
                 TrackSource::Camera | TrackSource::ScreenShare => {
                     let screen = source == TrackSource::ScreenShare;
                     tracing::info!(%identity, screen, "a remote video arrived");
+                    let key = video_key(&identity, screen);
+                    // The same track twice (seeded from remote_tracks() and
+                    // then broadcast) must not restart its decoder: the stage
+                    // would hold the first one's feed, which nothing paints.
+                    let known = self.state.borrow().call.as_ref().is_some_and(|c| {
+                        c.remote_video
+                            .get(&key)
+                            .is_some_and(|(sid, _)| sid == &track_sid)
+                    }) && self.video_views.borrow().contains_key(&key);
+                    if known {
+                        return;
+                    }
                     if let Some(call) = self.state.borrow_mut().call.as_mut() {
                         call.remote_video
                             .insert(video_key(&identity, screen), (track_sid, track));
@@ -816,9 +981,13 @@ impl Ui {
                 }
                 // Screen audio is audio like any other.
                 _ => {
-                    if let Some(call) = self.state.borrow().call.as_ref() {
-                        call.audio
-                            .play(format!("{identity}:{}", source.as_str_name()), track);
+                    if let Some(call) = self.state.borrow_mut().call.as_mut() {
+                        // Once per track: two readers would split its
+                        // packets between them, and both would stutter.
+                        if call.playing.insert(track_sid) {
+                            call.audio
+                                .play(format!("{identity}:{}", source.as_str_name()), track);
+                        }
                     }
                 }
             },
@@ -1190,7 +1359,10 @@ impl Ui {
                 JOINING.set(false);
                 match result {
                     Ok(session) => ui.call_joined(session, channel_id, camera),
-                    Err(e) => ui.toast(&format!("Не удалось подключиться к звонку: {e}")),
+                    Err(e) => ui.toast(&format!(
+                        "Не удалось подключиться к звонку: {}",
+                        human_error(&e)
+                    )),
                 }
             },
         );

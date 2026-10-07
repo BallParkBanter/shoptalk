@@ -59,39 +59,98 @@ pub struct AudioIo {
     queues: Queues,
     /// Set once the user unmutes; until then captured frames are discarded.
     track: Arc<Mutex<Option<Arc<TrackLocalStaticSample>>>>,
+    session: Arc<CallSession>,
+}
+
+/// The names of the audio devices there are, inputs or outputs — what
+/// [`AudioIo::start`] takes to pick one.
+pub fn device_names(input: bool) -> Vec<String> {
+    let host = cpal::default_host();
+    let devices = if input {
+        host.input_devices().map(|d| d.collect::<Vec<_>>())
+    } else {
+        host.output_devices().map(|d| d.collect::<Vec<_>>())
+    };
+    devices
+        .unwrap_or_default()
+        .iter()
+        .map(|d| d.to_string())
+        .collect()
+}
+
+/// The device called `name`, else the default one.
+fn device(host: &cpal::Host, input: bool, name: Option<&str>) -> Option<Device> {
+    let named = name.and_then(|name| {
+        let mut devices = if input {
+            host.input_devices().ok()?.collect::<Vec<_>>()
+        } else {
+            host.output_devices().ok()?.collect::<Vec<_>>()
+        };
+        let at = devices.iter().position(|d| d.to_string() == name)?;
+        Some(devices.swap_remove(at))
+    });
+    named.or_else(|| {
+        if input {
+            host.default_input_device()
+        } else {
+            host.default_output_device()
+        }
+    })
+}
+
+/// Both streams and the encoder feeding from the first.
+fn open(
+    session: &Arc<CallSession>,
+    mic: Option<&str>,
+    speakers: Option<&str>,
+    queues: &Queues,
+    track: &Arc<Mutex<Option<Arc<TrackLocalStaticSample>>>>,
+) -> Result<(cpal::Stream, cpal::Stream), String> {
+    let host = cpal::default_host();
+    let mic = device(&host, true, mic).ok_or("no microphone is available")?;
+    let speakers = device(&host, false, speakers).ok_or("no audio output is available")?;
+
+    let (in_cfg, in_fmt) = config_at_48k(&mic, true)?;
+    let (out_cfg, out_fmt) = config_at_48k(&speakers, false)?;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+
+    let input = build_input(&mic, &in_cfg, in_fmt, tx)?;
+    let output = build_output(&speakers, &out_cfg, out_fmt, queues.clone())?;
+    input.play().map_err(|e| e.to_string())?;
+    output.play().map_err(|e| e.to_string())?;
+
+    // Ends by itself when `input` goes: its sender is the stream's.
+    runtime::runtime().spawn(encode_loop(session.clone(), track.clone(), rx));
+    Ok((input, output))
 }
 
 impl AudioIo {
-    /// Opens the default microphone and speakers and starts encoding.
-    pub fn start(session: Arc<CallSession>) -> Result<Self, String> {
-        let host = cpal::default_host();
-        let mic = host
-            .default_input_device()
-            .ok_or("no microphone is available")?;
-        let speakers = host
-            .default_output_device()
-            .ok_or("no audio output is available")?;
-
-        let (in_cfg, in_fmt) = config_at_48k(&mic, true)?;
-        let (out_cfg, out_fmt) = config_at_48k(&speakers, false)?;
-
+    /// Opens the microphone and speakers (by name, `None` for the default
+    /// ones) and starts encoding.
+    pub fn start(
+        session: Arc<CallSession>,
+        mic: Option<&str>,
+        speakers: Option<&str>,
+    ) -> Result<Self, String> {
         let queues: Queues = Arc::default();
         let track: Arc<Mutex<Option<Arc<TrackLocalStaticSample>>>> = Arc::default();
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-
-        let input = build_input(&mic, &in_cfg, in_fmt, tx)?;
-        let output = build_output(&speakers, &out_cfg, out_fmt, queues.clone())?;
-        input.play().map_err(|e| e.to_string())?;
-        output.play().map_err(|e| e.to_string())?;
-
-        runtime::runtime().spawn(encode_loop(session, track.clone(), rx));
-
+        let (input, output) = open(&session, mic, speakers, &queues, &track)?;
         Ok(AudioIo {
             _input: input,
             _output: output,
             queues,
             track,
+            session,
         })
+    }
+
+    /// Moves to other devices mid-call. Remote speakers keep playing — their
+    /// queues stay — and an unmuted microphone stays unmuted.
+    pub fn switch(&mut self, mic: Option<&str>, speakers: Option<&str>) -> Result<(), String> {
+        let (input, output) = open(&self.session, mic, speakers, &self.queues, &self.track)?;
+        self._input = input;
+        self._output = output;
+        Ok(())
     }
 
     /// Starts playing a remote participant's track.
