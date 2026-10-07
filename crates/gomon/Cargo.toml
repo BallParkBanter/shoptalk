@@ -1,0 +1,38 @@
+[package]
+name = "gomon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+futures-util.workspace = true
+livekit-protocol = "0.8"
+mattermost-api = { version = "0.1.0", path = "../mattermost-api" }
+prost = "0.14"
+rand = "0.9.5"
+reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing.workspace = true
+url = "2.5.8"
+# Pinned with mattermost-calls: 0.17 is the line the rest of the app's media
+# code (audio.rs, video.rs) is written against.
+webrtc = "0.17"
+
+# Same TLS-roots split as mattermost-api, for the same reason (no /etc/ssl on
+# Android).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "rustls-tls-native-roots", "handshake"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots", "handshake"] }
+
+[dev-dependencies]
+base64 = "0.22"
+hmac = "0.12"
+sha2 = "0.10"

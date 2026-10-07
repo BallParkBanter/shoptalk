@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mattermost-api", "crates/mattermost-calls", "crates/matras", "crates/matras-testserver"]
+members = ["crates/gomon", "crates/mattermost-api", "crates/mattermost-calls", "crates/matras", "crates/matras-testserver"]
 
 [workspace.package]
 version = "0.1.0"
