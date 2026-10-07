@@ -55,6 +55,7 @@ use prost::Message as _;
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
 use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
+use webrtc::data_channel::data_channel_state::RTCDataChannelState;
 use webrtc::data_channel::RTCDataChannel;
 use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
 use webrtc::media::Sample;
@@ -361,6 +362,9 @@ pub struct Room {
     reconnecting: AtomicBool,
     /// Keyframe requests (PLI/FIR) for our video, by track id.
     keyframes: StdMutex<HashMap<String, Arc<tokio::sync::Notify>>>,
+    /// Tones go out one at a time, in the order they were pressed — the
+    /// first may wait for the publisher connection.
+    dtmf: Mutex<()>,
 }
 
 fn target_index(target: SignalTarget) -> usize {
@@ -474,6 +478,7 @@ impl Room {
             rejoin: StdMutex::new(None),
             reconnecting: AtomicBool::new(false),
             keyframes: StdMutex::default(),
+            dtmf: Mutex::new(()),
         });
         room.attach(&link, &join, signal_rx);
 
@@ -760,11 +765,27 @@ impl Room {
     pub async fn send_dtmf(&self, digit: char) -> Result<()> {
         let packet = dtmf_packet(digit)
             .ok_or_else(|| GomonError::Protocol(format!("not a DTMF key: {digit}")))?;
+        let _turn = self.dtmf.lock().await;
         let link = self.link();
         let reliable = link
             .data_channels
             .first()
             .ok_or_else(|| GomonError::Disconnected("no data channel".into()))?;
+        // With the subscriber primary, the publisher connection — and the
+        // data channels on it — only comes up once something is published.
+        // livekit-client negotiates it on demand; so do we.
+        if reliable.ready_state() != RTCDataChannelState::Open {
+            link.negotiate().await?;
+            let open = tokio::time::timeout(PUBLISH_TIMEOUT, async {
+                while reliable.ready_state() != RTCDataChannelState::Open {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await;
+            if open.is_err() {
+                return Err(GomonError::Timeout("data channel"));
+            }
+        }
         reliable
             .send(&bytes::Bytes::from(packet.encode_to_vec()))
             .await?;
