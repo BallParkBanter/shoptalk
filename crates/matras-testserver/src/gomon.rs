@@ -31,6 +31,8 @@ use serde_json::{json, Value};
 
 use super::{channel_name, now, user, App, DM_LENA, LENA, ME};
 
+mod parity;
+
 const RING_SECONDS: u64 = 30;
 
 #[derive(Default)]
@@ -42,6 +44,8 @@ pub struct Calls {
     tokens: HashMap<String, String>,
     invitations: HashMap<String, Invitation>,
     next: i64,
+    /// Chat, lobby, recording, SIP…: see `parity`.
+    parity: HashMap<String, parity::Parity>,
 }
 
 struct Call {
@@ -215,7 +219,9 @@ impl App {
         let call_id = {
             let mut g = self.gomon.lock().unwrap();
             g.next += 1;
-            let call_id = format!("call-{}", g.next);
+            // The LiveKit room is named after the call, and two testservers
+            // may share one LiveKit: keep their rooms apart.
+            let call_id = format!("call-{}-{}", std::process::id(), g.next);
             g.calls.insert(
                 call_id.clone(),
                 Call {
@@ -284,7 +290,27 @@ impl App {
         let app = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(RING_SECONDS)).await;
-            app.close_invitation(&inv_id, "MISSED");
+            // Nobody answered and nobody is in it: the call is over.
+            if app.close_invitation(&inv_id, "MISSED") {
+                let call_id = app
+                    .gomon
+                    .lock()
+                    .unwrap()
+                    .invitations
+                    .get(&inv_id)
+                    .map(|i| i.call_id.clone());
+                let empty = call_id.as_ref().is_some_and(|id| {
+                    app.gomon
+                        .lock()
+                        .unwrap()
+                        .calls
+                        .get(id)
+                        .is_some_and(|c| c.conns.is_empty())
+                });
+                if let (true, Some(id)) = (empty, call_id) {
+                    app.end_call(&id);
+                }
+            }
         });
     }
 
@@ -479,6 +505,7 @@ async fn p_channel_call(
                 "call_id": c.id, "channel_id": c.channel_id, "state": c.state,
                 "card_post_id": c.post_id, "participants": c.conns.len(),
                 "participant_names": c.conns.iter().map(|k| k.name.clone()).collect::<Vec<_>>().join(", "),
+                "participant_ids": c.conns.iter().map(|k| k.uid.clone()).collect::<Vec<_>>().join(","),
                 "started_at": c.started_at,
                 "in_call": c.conns.iter().any(|k| k.uid == uid),
             })
@@ -562,7 +589,11 @@ async fn p_channel_answer(
 
 /// Development only: Lena calls the requester in their DM.
 async fn p_dev_ring(State(app): State<Arc<App>>) -> Json<Value> {
-    let (call_id, _) = app.start_call(LENA, DM_LENA);
+    let (call_id, reused) = app.start_call(LENA, DM_LENA);
+    // Lena's call is still up: ring again rather than do nothing.
+    if reused {
+        app.invite(&call_id, DM_LENA, LENA, ME);
+    }
     Json(json!({ "call_id": call_id }))
 }
 
@@ -715,7 +746,7 @@ async fn m_call(
         .hands
         .iter()
         .position(|conn| c.conns.iter().any(|k| &k.id == conn && k.uid == uid));
-    Json(json!({
+    let mut v = json!({
         "call_id": c.id,
         "state": c.state,
         "title": channel_name(&c.channel_id),
@@ -742,8 +773,9 @@ async fn m_call(
         },
         "locked": false,
         "lobby": [],
-    }))
-    .into_response()
+    });
+    parity::snapshot(&g, &call_id, &uid, &app.public_url, &mut v);
+    Json(v).into_response()
 }
 
 /// Our own connection in a call, for commands that act "as me".
@@ -937,10 +969,6 @@ async fn m_events(
     Json(json!({ "events": events, "cursor": cursor })).into_response()
 }
 
-async fn m_chat() -> Json<Value> {
-    Json(json!({"messages": [], "rev": 0, "can_post": false, "moderator": false}))
-}
-
 /// `api` is the `/api/v4` router; the plugin and media routes go beside it.
 pub fn routes(api: Router<Arc<App>>) -> Router<Arc<App>> {
     let plugin = Router::new()
@@ -957,12 +985,12 @@ pub fn routes(api: Router<Arc<App>>) -> Router<Arc<App>> {
         .route("/calls/{call}/end", post(m_end))
         .route("/calls/{call}/hand", post(m_hand))
         .route("/calls/{call}/reactions", post(m_react))
-        .route("/calls/{call}/chat", get(m_chat))
         .route("/calls/{call}/hands/lower", post(m_moderate_lower))
         .route("/calls/{call}/{what}", post(m_moderate))
         .route("/connections/{conn}/leave", post(m_leave))
         .route("/state", get(m_state))
         .route("/events", get(m_events));
+    let media = parity::routes(media);
     Router::new()
         .nest("/api/v4", api.route("/plugins/webapp", get(manifests)))
         .nest("/plugins/ru.corp.comms/api/v1", plugin)
