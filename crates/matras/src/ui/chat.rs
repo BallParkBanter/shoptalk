@@ -371,7 +371,7 @@ impl ChatView {
 
         // The banner is where you notice a call, so it is where joining it
         // belongs — the header button is for starting one.
-        let join_button = gtk::Button::with_label("Join");
+        let join_button = gtk::Button::with_label("Присоединиться");
         join_button.add_css_class("pill");
         join_button.add_css_class("call-banner-join");
         join_button.connect_clicked(move |_| on_call());
@@ -1142,11 +1142,11 @@ impl ChatView {
         });
         self.call_button
             .set_tooltip_text(Some(match (in_call, ongoing) {
-                (true, _) => "Leave the call",
+                (true, _) => "Выйти из звонка",
                 // A call is running here and we are outside it: the button
                 // joins, which is not something an icon alone ever says.
-                (false, true) => "Join the call",
-                (false, false) => "Start a call",
+                (false, true) => "Присоединиться к звонку",
+                (false, false) => "Начать звонок",
             }));
         set_active(&self.call_button, in_call, "destructive-action");
         if in_call {
@@ -1163,9 +1163,11 @@ impl ChatView {
         match participants {
             Some(n) => {
                 self.call_banner_label.set_text(&match n {
-                    0 => "A call is starting".to_string(),
-                    1 => "1 person is in a call".to_string(),
-                    n => format!("{n} people are in a call"),
+                    0 => "Звонок начинается".to_string(),
+                    n => format!(
+                        "В звонке {n} {}",
+                        super::plural_ru(n, "участник", "участника", "участников")
+                    ),
                 });
                 self.call_banner.set_visible(true);
             }
@@ -2117,7 +2119,7 @@ mod tests {
         let menu = composer_options_menu(&priorities);
         let model: &gtk::gio::MenuModel = menu.upcast_ref();
 
-        assert!(COMPOSER_OPTIONS_BUTTON_WIDTH <= 40);
+        const { assert!(COMPOSER_OPTIONS_BUTTON_WIDTH <= 40) };
         assert_eq!(model.n_items(), 3);
         assert_eq!(
             model.item_attribute_value(0, "label", None).unwrap().str(),

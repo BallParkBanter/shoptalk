@@ -16,8 +16,12 @@ mod android_permissions;
 mod autocomplete;
 mod browser;
 mod call_dock;
+
 mod chat;
 mod dialogs;
+mod gomon_call;
+mod gomon_panels;
+mod gomon_stage;
 mod interactive;
 mod lightbox;
 mod login;
@@ -35,19 +39,16 @@ mod switcher;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use adw::prelude::*;
 use gtk::glib;
 use mattermost_api::bootstrap::Bootstrap;
 use mattermost_api::models::*;
 use mattermost_api::ws::{Event, WebSocket, WsUpdate};
-use mattermost_calls::{CallSession, CallUpdate, JoinOptions};
 
-use crate::audio::AudioIo;
 use crate::avatars::Avatars;
 use crate::runtime;
-use crate::state::{ActiveCall, AppState, ChannelFeed, SharedState};
+use crate::state::{AppState, ChannelFeed, SharedState};
 use crate::video;
 use call_dock::CallDock;
 use chat::ChatView;
@@ -188,6 +189,27 @@ mod inbox_navigation_tests {
             Some("channel-1"),
             "channel-1"
         ));
+    }
+}
+
+#[cfg(test)]
+mod plural_tests {
+    #[test]
+    fn russian_plural_forms() {
+        let f = |n| super::plural_ru(n, "участник", "участника", "участников");
+        assert_eq!(
+            [f(1), f(2), f(5), f(11), f(12), f(21), f(22), f(25)],
+            [
+                "участник",
+                "участника",
+                "участников",
+                "участников",
+                "участников",
+                "участник",
+                "участника",
+                "участников"
+            ]
+        );
     }
 }
 
@@ -357,6 +379,15 @@ const COMPLETIONS: usize = 8;
 
 /// How many messages to pull when a channel is first opened.
 const INITIAL_POSTS: u32 = 60;
+/// The Russian plural: 1 участник, 2 участника, 5 участников.
+fn plural_ru<'a>(n: usize, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
+    match (n % 10, n % 100) {
+        (1, r) if r != 11 => one,
+        (2..=4, r) if !(12..=14).contains(&r) => few,
+        _ => many,
+    }
+}
+
 /// How many mentions and threads to keep in the inbox.
 const INBOX_PAGE: u32 = 25;
 
@@ -368,8 +399,6 @@ enum Action {
     ToggleCall,
     /// Turn our own microphone on or off.
     ToggleMute,
-    /// Start or stop the server-side recording.
-    ToggleRecording,
     /// Start or stop sharing the screen.
     ToggleScreen,
     /// Start or stop the camera.
@@ -391,6 +420,10 @@ enum Action {
     OpenDirectMessage(String),
     /// Jump to the channel whose call we are in.
     OpenCallChannel,
+    /// Open or close the big call view.
+    CallStage(bool),
+    /// A button on the big call view.
+    Stage(gomon_stage::StageAction),
     /// The composer's contents changed; the flag says whether it is non-empty.
     ComposerChanged(bool),
     /// Something from a message's own menu.
@@ -499,6 +532,7 @@ pub fn build_window(app: &adw::Application) {
                 },
             );
             window.present();
+            screenshot_and_quit(&window);
             return;
         }
     }
@@ -699,6 +733,9 @@ pub fn start_demo(window: &adw::ApplicationWindow, toasts: &adw::ToastOverlay) {
             ui.dispatch(Action::SelectChannel(id));
         }
     }
+    if std::env::var_os("MATRAS_DEMO_INCOMING").is_some() {
+        ui.show_incoming("inv-demo".into(), "c-dm-lena".into(), "Lena Petrova".into());
+    }
     if std::env::var_os("MATRAS_DEMO_CALL").is_some() {
         ui.dock.show_demo_preview(true);
         ui.dock_visible.set(true);
@@ -847,6 +884,12 @@ fn build_session_ui(
         {
             let tx = tx.clone();
             move || {
+                let _ = tx.send_blocking(Action::CallStage(true));
+            }
+        },
+        {
+            let tx = tx.clone();
+            move || {
                 let _ = tx.send_blocking(Action::ToggleMute);
             }
         },
@@ -860,12 +903,6 @@ fn build_session_ui(
             let tx = tx.clone();
             move || {
                 let _ = tx.send_blocking(Action::ToggleCamera);
-            }
-        },
-        {
-            let tx = tx.clone();
-            move || {
-                let _ = tx.send_blocking(Action::ToggleRecording);
             }
         },
         {
@@ -1008,22 +1045,32 @@ fn build_session_ui(
     // a second breakpoint: only the last matching breakpoint is applied, so an
     // overlapping one would silently cancel this one's setter.
     let narrow = Rc::new(std::cell::Cell::new(false));
-    add_breakpoint(window, 700.0, &[(&split, true)], &[]);
+    // The big call view, over everything when it is open.
+    let stage = gomon_stage::CallStage::new({
+        let tx = tx.clone();
+        move |action| {
+            let _ = tx.send_blocking(Action::Stage(action));
+        }
+    });
+    add_breakpoint(window, 700.0, &[(&split, true)], &[(&stage.split, true)]);
 
     // Remote video floats over the panes rather than in them: a share is
     // something you glance at while carrying on reading.
+    // Top right, stacked: the bottom left is the call dock's, and a row of
+    // them would not fit a phone.
     let videos = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
+        .orientation(gtk::Orientation::Vertical)
         .spacing(8)
-        .halign(gtk::Align::Start)
-        .valign(gtk::Align::End)
-        .margin_start(12)
-        .margin_bottom(12)
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::Start)
+        .margin_end(12)
+        .margin_top(56)
         .visible(false)
         .build();
     let video_overlay = gtk::Overlay::new();
     video_overlay.set_child(Some(&split));
     video_overlay.add_overlay(&videos);
+    video_overlay.add_overlay(&stage.widget);
 
     // A breakpoint bin rather than the window's own breakpoints: `narrow` has to
     // follow the *allocated* width, and a second window breakpoint would cancel
@@ -1047,6 +1094,10 @@ fn build_session_ui(
         overlay: overlay.clone(),
         videos: videos.clone(),
         video_views: RefCell::new(HashMap::new()),
+        local_views: RefCell::new(HashMap::new()),
+        incoming: RefCell::new(None),
+        stage: stage.clone(),
+        gomon: Default::default(),
         split: split.clone(),
         avatars: avatars.clone(),
         toasts: toasts.clone(),
@@ -1218,45 +1269,22 @@ fn build_session_ui(
         });
         app.add_action(&action);
 
-        // The buttons on an incoming-call notification.
-        for (name, join) in [("join-call", true), ("dismiss-call", false)] {
+        // The buttons on an incoming-call notification; the target is the
+        // invitation id.
+        for (name, accept) in [("join-call", true), ("dismiss-call", false)] {
             let call_action =
                 gtk::gio::SimpleAction::new(name, Some(&String::static_variant_type()));
             call_action.connect_activate({
                 let ui = ui.clone();
                 move |_, target| {
-                    let Some(channel_id) = target.and_then(|t| t.get::<String>()) else {
+                    let Some(invitation_id) = target.and_then(|t| t.get::<String>()) else {
                         return;
                     };
-                    ui.stop_ringing();
-                    if join {
+                    if accept {
                         ui.window.set_visible(true);
                         ui.window.present();
-                        ui.dispatch(Action::SelectChannel(channel_id));
-                        ui.dispatch(Action::ToggleCall);
-                    } else {
-                        // In a DM there is one person waiting, and declining
-                        // tells them; anywhere else there is nobody to tell,
-                        // so it is only silenced for us and our other devices.
-                        let (client, direct) = {
-                            let st = ui.state.borrow();
-                            let direct = st
-                                .channel(&channel_id)
-                                .is_some_and(|c| matches!(c.r#type, ChannelType::Direct));
-                            (st.client.clone(), direct)
-                        };
-                        runtime::spawn(
-                            async move {
-                                if direct {
-                                    mattermost_calls::decline(&client, &channel_id).await
-                                } else {
-                                    mattermost_calls::dismiss_notification(&client, &channel_id)
-                                        .await
-                                }
-                            },
-                            |_| {},
-                        );
                     }
+                    ui.answer_incoming(&invitation_id, accept.then_some(false));
                 }
             });
             app.add_action(&call_action);
@@ -1298,6 +1326,8 @@ fn build_session_ui(
         }
     });
 
+    ui.leave_on_shutdown();
+    ui.gomon_panels_init();
     ui
 }
 
@@ -1335,6 +1365,16 @@ struct Ui {
     /// they belong to.
     videos: gtk::Box,
     video_views: RefCell<HashMap<String, video::RemoteView>>,
+    /// Our own camera and screen: the feed (for the stage) and the corner
+    /// thumbnail. Keyed `camera` / `screen`.
+    local_views: RefCell<HashMap<&'static str, (video::Feed, Option<video::Pip>)>>,
+    /// The incoming-call dialog on screen, with its invitation id.
+    incoming: RefCell<Option<gomon_call::Incoming>>,
+    /// The big call view.
+    stage: Rc<gomon_stage::CallStage>,
+    /// State of the call view's extensions (chat, people, recording…).
+    #[allow(dead_code)] // unread while the panels are a placeholder
+    gomon: gomon_panels::Panels,
     split: adw::NavigationSplitView,
     avatars: Avatars,
     toasts: adw::ToastOverlay,
@@ -1520,103 +1560,13 @@ impl Ui {
         }
     }
 
-    /// Announces an incoming call, with the two things you might want to do
-    /// about it. Mattermost has no ring signal of its own — a call starting is
-    /// the whole event — so this is the client's doing.
-    fn ring(self: &Rc<Self>, channel_id: &str) {
-        let title = {
-            let st = self.state.borrow();
-            st.channel(channel_id)
-                .map(|c| st.channel_title(c))
-                .unwrap_or_else(|| "Someone".to_string())
-        };
-        let Some(app) = self.window.application() else {
-            return;
-        };
-
-        let notification = gtk::gio::Notification::new(&format!("{title} is calling"));
-        notification.set_body(Some("Incoming call"));
-        notification.set_priority(gtk::gio::NotificationPriority::Urgent);
-        notification.add_button_with_target_value(
-            "Join",
-            "app.join-call",
-            Some(&channel_id.to_variant()),
-        );
-        notification.add_button_with_target_value(
-            "Dismiss",
-            "app.dismiss-call",
-            Some(&channel_id.to_variant()),
-        );
-        notification.set_default_action_and_target_value(
-            "app.open-channel",
-            Some(&channel_id.to_variant()),
-        );
-        // Keyed by channel, so a second call in the same DM replaces the first
-        // rather than stacking two doorbells.
-        app.send_notification(Some(&format!("call-{channel_id}")), &notification);
-        self.state.borrow_mut().ringing.push(channel_id.to_string());
-    }
-
-    /// Takes every incoming-call notification back down.
-    fn stop_ringing(&self) {
-        let ringing = std::mem::take(&mut self.state.borrow_mut().ringing);
-        let Some(app) = self.window.application() else {
-            return;
-        };
-        for channel_id in ringing {
-            app.withdraw_notification(&format!("call-{channel_id}"));
-        }
-    }
-
-    /// Applies a host control. These are HTTP routes rather than websocket
-    /// messages — the one part of the calls protocol that is.
-    fn host_control(self: &Rc<Self>, session_id: String, what: call_dock::HostAction) {
-        let Some(session) = self.state.borrow().call.as_ref().map(|c| c.session.clone()) else {
-            return;
-        };
-        let ui = self.clone();
-        runtime::spawn(
-            async move {
-                match what {
-                    call_dock::HostAction::MuteOthers => session.host_mute_others().await,
-                    call_dock::HostAction::EndCall => session.host_end_call().await,
-                    call_dock::HostAction::Mute => session.host_mute(&session_id).await,
-                    call_dock::HostAction::StopSharing => {
-                        session.host_screen_off(&session_id).await
-                    }
-                    call_dock::HostAction::LowerHand => session.host_lower_hand(&session_id).await,
-                    call_dock::HostAction::MakeHost => session.host_make(&session_id).await,
-                    call_dock::HostAction::Remove => session.host_remove(&session_id).await,
-                }
-            },
-            move |result| {
-                if let Err(e) = result {
-                    ui.toast(&format!("Could not do that: {e}"));
-                }
-            },
-        );
-    }
-
-    /// Raises or lowers your own hand. The SFU echoes it back as
-    /// `user_raise_hand`, which is what actually updates the roster.
-    fn toggle_hand(self: &Rc<Self>) {
-        let (session, raise) = {
-            let st = self.state.borrow();
-            let Some(call) = st.call.as_ref() else { return };
-            (
-                call.session.clone(),
-                !call.hands.iter().any(|id| id == &st.me.id),
-            )
-        };
-        let ui = self.clone();
-        runtime::spawn(
-            async move { session.raise_hand(raise).await },
-            move |result| {
-                if let Err(e) = result {
-                    ui.toast(&format!("Could not do that: {e}"));
-                }
-            },
-        );
+    /// A person's display name, or something honest when we do not have them.
+    fn user_name(&self, user_id: &str) -> String {
+        let st = self.state.borrow();
+        st.users
+            .get(user_id)
+            .map(|user| st.display_name(user))
+            .unwrap_or_else(|| "Someone".to_string())
     }
 
     /// Looks up people named in messages that we do not hold.
@@ -4186,6 +4136,10 @@ impl Ui {
                     );
                 });
             }
+            PostAction::JoinCall => {
+                let call = gomon::plugin::CallPost::from_props(&post.props);
+                self.join_call(post.channel_id.clone(), call.call_id);
+            }
             PostAction::MoveThread => {
                 let ui = self.clone();
                 self.pick_channel(move |channel_id| {
@@ -5156,9 +5110,9 @@ impl Ui {
 
     fn refresh_call_ui(&self) {
         let st = self.state.borrow();
-        let available = st.calls.is_some() && st.current_channel.is_some();
-        let reason = if st.calls.is_none() {
-            Some("Calls are not enabled on this server")
+        let available = st.gomon && st.current_channel.is_some();
+        let reason = if !st.gomon {
+            Some("Звонки на этом сервере не включены")
         } else {
             None
         };
@@ -5182,6 +5136,8 @@ impl Ui {
         let visible = self.dock.refresh(&self.state, &self.avatars);
         self.dock_visible.set(visible);
         self.host_toolbar().set_reveal_bottom_bars(visible);
+        self.refresh_stage();
+        self.gomon_refresh();
     }
 
     /// Whichever toolbar view currently holds the call dock.
@@ -5306,7 +5262,6 @@ impl Ui {
             }
             Action::ToggleCall => self.toggle_call(),
             Action::ToggleMute => self.toggle_mute(),
-            Action::ToggleRecording => self.toggle_recording(),
             Action::ToggleScreen => self.toggle_screen(),
             Action::ToggleCamera => self.toggle_camera(),
             Action::OpenThread(root_id) => self.open_thread(root_id),
@@ -5354,30 +5309,9 @@ impl Ui {
             Action::SetStatus(status) => self.set_status(status),
             Action::Row(channel_id, what) => self.row_action(channel_id, what),
             Action::ToggleHand => self.toggle_hand(),
+            Action::HostControl(_, call_dock::HostAction::EndCall) => self.confirm_end_for_all(),
             Action::HostControl(session_id, what) => self.host_control(session_id, what),
-            Action::CallReaction(name, glyph) => {
-                let Some(session) = self.state.borrow().call.as_ref().map(|c| c.session.clone())
-                else {
-                    return;
-                };
-                let ui = self.clone();
-                runtime::spawn(
-                    async move {
-                        session
-                            .react(&mattermost_calls::CallReaction {
-                                name: name.clone(),
-                                literal: glyph,
-                                ..Default::default()
-                            })
-                            .await
-                    },
-                    move |result| {
-                        if let Err(e) = result {
-                            ui.toast(&format!("Could not react: {e}"));
-                        }
-                    },
-                );
-            }
+            Action::CallReaction(name, _glyph) => self.call_react(name),
             Action::DropAttachment(file_id) => {
                 self.state
                     .borrow_mut()
@@ -5393,6 +5327,8 @@ impl Ui {
                 // draft gets deleted.
                 self.schedule_draft_save();
             }
+            Action::CallStage(open) => self.set_stage_open(open),
+            Action::Stage(action) => self.stage_action(action),
             Action::OpenCallChannel => {
                 let channel = self
                     .state
@@ -5522,6 +5458,7 @@ impl Ui {
             self.chat.restore_anchor(&anchor);
         }
         self.refresh_call_ui();
+        self.fetch_channel_call(&channel_id);
         self.refresh_typing();
         self.restore_draft();
         self.schedule_snapshot();
@@ -6064,573 +6001,13 @@ impl Ui {
         );
     }
 
-    /// The call button: join the current channel's call, or hang up.
-    fn toggle_call(self: &Rc<Self>) {
-        let st = self.state.borrow();
-        if let Some(call) = &st.call {
-            let session = call.session.clone();
-            drop(st);
-            // Dropping `ActiveCall` stops the microphone; the SFU is told
-            // separately, and either way we are out of the call.
-            self.close_videos();
-            self.state.borrow_mut().call = None;
-            self.refresh_call_ui();
-            runtime::spawn(async move { session.leave().await }, |_| {});
-            return;
-        }
-        let Some(channel_id) = st.current_channel.clone() else {
-            return;
-        };
-        let (Some(discovery), Some(ws)) = (st.calls.clone(), st.ws.clone()) else {
-            drop(st);
-            self.toast("Calls are not enabled on this server.");
-            return;
-        };
-        let client = st.client.clone();
-        drop(st);
-
-        let ui = self.clone();
-        tracing::info!(%channel_id, "joining the call");
-        runtime::spawn(
-            async move {
-                let opts = JoinOptions {
-                    channel_id,
-                    ..Default::default()
-                };
-                CallSession::join(&client, ws, opts, &discovery).await
-            },
-            move |result| match result {
-                Ok(session) => {
-                    tracing::info!("join returned a session; starting audio");
-                    ui.call_joined(session)
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "could not join the call");
-                    ui.toast(&format!("Could not join the call: {e}"))
-                }
-            },
-        );
-    }
-
-    /// Starts audio for a freshly joined call and subscribes to its updates.
-    fn call_joined(self: &Rc<Self>, session: Arc<CallSession>) {
-        // A late safety net if the up-front init at window map never ran:
-        // ndk_context must be set before cpal touches it, and the mic must be
-        // granted before the capture stream opens.
-        #[cfg(target_os = "android")]
-        if let Some(surface) = self.window.surface() {
-            android_context::ensure(&surface);
-            android_permissions::ensure_record_audio(&surface);
-        }
-        let audio = match AudioIo::start(session.clone()) {
-            Ok(audio) => {
-                tracing::info!("audio started; the call is live");
-                audio
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "audio failed to start; leaving the call");
-                self.toast(&format!("No audio for this call: {e}"));
-                runtime::spawn(async move { session.leave().await }, |_| {});
-                return;
-            }
-        };
-        self.state.borrow_mut().call = Some(ActiveCall {
-            channel_id: session.channel_id().to_string(),
-            recording: false,
-            roster: HashMap::new(),
-            speaking: Vec::new(),
-            sharing: Vec::new(),
-            host_id: String::new(),
-            sessions: HashMap::new(),
-            muted_users: HashSet::new(),
-            hands: Vec::new(),
-            screen: None,
-            camera: None,
-            audio,
-            // Mattermost clients join muted, and so does the session itself.
-            muted: session.is_muted(),
-            session: session.clone(),
-        });
-
-        let updates = session.subscribe();
-        runtime::spawn_stream(
-            move |tx| async move {
-                let mut rx = updates;
-                loop {
-                    match rx.recv().await {
-                        Ok(update) => {
-                            if tx.send(update).await.is_err() {
-                                break;
-                            }
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(_) => break,
-                    }
-                }
-            },
-            {
-                let ui = self.clone();
-                move |update| ui.apply_call_update(update)
-            },
-        );
-
-        // The roster arrived before that subscription existed.
-        if let Some(state) = session.last_state() {
-            self.apply_call_update(CallUpdate::State(state));
-        }
-        self.refresh_call_ui();
-    }
-
-    fn toggle_mute(self: &Rc<Self>) {
-        let st = self.state.borrow();
-        let Some(call) = &st.call else {
-            return;
-        };
-        let session = call.session.clone();
-        let muted = call.muted;
-        drop(st);
-
-        let ui = self.clone();
-        if muted {
-            runtime::spawn(
-                async move { session.unmute().await },
-                move |result| match result {
-                    // The capture loop discards frames until it has this track.
-                    Ok(track) => {
-                        if let Some(call) = ui.state.borrow().call.as_ref() {
-                            call.audio.set_track(track);
-                        }
-                    }
-                    Err(e) => ui.toast(&format!("Could not unmute: {e}")),
-                },
-            );
-        } else {
-            runtime::spawn(async move { session.mute().await }, move |result| {
-                if let Err(e) = result {
-                    ui.toast(&format!("Could not mute: {e}"));
-                }
-            });
-        }
-    }
-
-    fn toggle_recording(self: &Rc<Self>) {
-        let st = self.state.borrow();
-        let Some(call) = &st.call else {
-            return;
-        };
-        let (client, channel_id, on) =
-            (st.client.clone(), call.channel_id.clone(), !call.recording);
-        drop(st);
-
-        let ui = self.clone();
-        runtime::spawn(
-            async move { mattermost_calls::set_recording(&client, &channel_id, on).await },
-            move |result| {
-                if let Err(e) = result {
-                    // Only the host may record, and only when the server
-                    // allows it at all; both come back as a plain refusal.
-                    ui.toast(&format!("Could not change the recording: {e}"));
-                }
-            },
-        );
-    }
-
-    fn toggle_screen(self: &Rc<Self>) {
-        let st = self.state.borrow();
-        let Some(call) = &st.call else {
-            return;
-        };
-        let session = call.session.clone();
-        if call.screen.is_some() {
-            drop(st);
-            if let Some(call) = self.state.borrow_mut().call.as_mut() {
-                // Dropping the sender stops the encoder and the portal capture.
-                call.screen = None;
-            }
-            self.refresh_call_ui();
-            runtime::spawn(async move { session.stop_screen_share().await }, |_| {});
-            return;
-        }
-        drop(st);
-
-        let ui = self.clone();
-        runtime::spawn(
-            async move {
-                // The portal picker comes first: there is no point announcing a
-                // share the user is about to cancel.
-                let (node_id, fd) = video::pick_screen().await?;
-                let track = session
-                    .start_screen_share()
-                    .await
-                    .map_err(|e| e.to_string())?;
-                Ok::<_, String>((track, node_id, fd))
-            },
-            move |result| {
-                let sender = result.and_then(|(track, node_id, fd)| {
-                    video::VideoSender::screen(track, node_id, fd)
-                });
-                match sender {
-                    Ok(sender) => {
-                        if let Some(call) = ui.state.borrow_mut().call.as_mut() {
-                            call.screen = Some(sender);
-                        }
-                        ui.refresh_call_ui();
-                    }
-                    Err(e) => ui.toast(&format!("Could not share the screen: {e}")),
-                }
-            },
-        );
-    }
-
-    fn toggle_camera(self: &Rc<Self>) {
-        let st = self.state.borrow();
-        let Some(call) = &st.call else {
-            return;
-        };
-        let session = call.session.clone();
-        if call.camera.is_some() {
-            drop(st);
-            if let Some(call) = self.state.borrow_mut().call.as_mut() {
-                call.camera = None;
-            }
-            self.refresh_call_ui();
-            runtime::spawn(async move { session.stop_video().await }, |_| {});
-            return;
-        }
-        drop(st);
-
-        let ui = self.clone();
-        runtime::spawn(async move { session.start_video().await }, move |result| {
-            let sender = result
-                .map_err(|e| e.to_string())
-                .and_then(video::VideoSender::camera);
-            match sender {
-                Ok(sender) => {
-                    if let Some(call) = ui.state.borrow_mut().call.as_mut() {
-                        call.camera = Some(sender);
-                    }
-                    ui.refresh_call_ui();
-                }
-                // The server allows camera only on DM channels, and only
-                // when EnableVideo is on.
-                Err(e) => ui.toast(&format!("Could not start the camera: {e}")),
-            }
-        });
-    }
-
-    /// Removes one remote picture, if it is on screen.
-    fn drop_video(&self, session_id: &str, kind: &str) {
-        self.video_views
-            .borrow_mut()
-            .remove(&format!("{session_id}:{kind}"));
-        self.videos.set_visible(self.videos.first_child().is_some());
-    }
-
-    fn close_videos(&self) {
-        self.video_views.borrow_mut().clear();
-        self.videos.set_visible(false);
-    }
-
-    /// Who a media session belongs to, as far as the roster knows.
-    /// A person's display name, or something honest when we do not have them.
-    fn user_name(&self, user_id: &str) -> String {
-        let st = self.state.borrow();
-        st.users
-            .get(user_id)
-            .map(|user| st.display_name(user))
-            .unwrap_or_else(|| "Someone".to_string())
-    }
-
-    fn speaker_name(&self, session_id: &str) -> String {
-        let st = self.state.borrow();
-        st.call
-            .as_ref()
-            .and_then(|call| call.roster.get(session_id))
-            .and_then(|user_id| st.users.get(user_id))
-            .map(|user| st.display_name(user))
-            .unwrap_or_else(|| "Someone".to_string())
-    }
-
-    fn apply_call_update(self: &Rc<Self>, update: CallUpdate) {
-        if self.state.borrow().call.is_none() {
-            // We hung up; whatever is still arriving belongs to a call that is
-            // no longer ours.
-            return;
-        }
-        match update {
-            CallUpdate::RemoteTrack {
-                session_id,
-                track_type,
-                track,
-            } => {
-                use mattermost_calls::protocol::track_type as tt;
-                match track_type.as_str() {
-                    // Screen audio is audio like any other; it just happens to
-                    // come from a share rather than a microphone.
-                    tt::VOICE | tt::SCREEN_AUDIO => {
-                        if let Some(call) = self.state.borrow().call.as_ref() {
-                            call.audio.play(session_id, track);
-                        }
-                    }
-                    tt::SCREEN | tt::VIDEO => {
-                        tracing::info!(%session_id, track = %track_type, "a remote video arrived");
-                        let who = self.speaker_name(&session_id);
-                        let title = if track_type == tt::SCREEN {
-                            format!("{who} is sharing a screen")
-                        } else {
-                            format!("{who} — camera")
-                        };
-                        match video::show_remote(&self.videos, &title, track) {
-                            Ok(view) => {
-                                self.video_views
-                                    .borrow_mut()
-                                    .insert(format!("{session_id}:{track_type}"), view);
-                            }
-                            Err(e) => {
-                                tracing::warn!(error = %e, "could not show a remote video");
-                                self.toast(&format!("Could not show the video: {e}"))
-                            }
-                        }
-                    }
-                    other => tracing::debug!(track = other, "ignoring a remote track"),
-                }
-            }
-            // Voice activity and screen shares are what the dock reports, and
-            // both arrive per session; the roster turns those into people.
-            CallUpdate::Participant(mattermost_calls::CallsEvent::UserSpeaking {
-                user_id,
-                speaking,
-                ..
-            }) => {
-                if let Some(call) = self.state.borrow_mut().call.as_mut() {
-                    call.speaking.retain(|id| id != &user_id);
-                    if speaking {
-                        call.speaking.insert(0, user_id);
-                    }
-                }
-                self.refresh_call_ui();
-            }
-            CallUpdate::Participant(mattermost_calls::CallsEvent::UserScreenShare {
-                user_id,
-                session_id,
-                sharing,
-            }) => {
-                if let Some(call) = self.state.borrow_mut().call.as_mut() {
-                    call.sharing.retain(|id| id != &user_id);
-                    if sharing {
-                        call.sharing.push(user_id);
-                    }
-                }
-                // A share ending is also the cue to tear its picture down; the
-                // track itself may never close.
-                if !sharing {
-                    self.drop_video(&session_id, mattermost_calls::protocol::track_type::SCREEN);
-                }
-                self.refresh_call_ui();
-            }
-            CallUpdate::Participant(mattermost_calls::CallsEvent::UserDismissedNotification {
-                user_id,
-                ..
-            }) => {
-                // Answered somewhere else: take the doorbell down here too.
-                if user_id == self.state.borrow().me.id {
-                    if let (Some(app), Some(channel)) = (
-                        self.window.application(),
-                        self.state.borrow().current_channel.clone(),
-                    ) {
-                        app.withdraw_notification(&format!("call-{channel}"));
-                    }
-                }
-            }
-            CallUpdate::Participant(mattermost_calls::CallsEvent::Caption {
-                user_id,
-                text,
-                ..
-            }) => {
-                let who = self.user_name(&user_id);
-                self.dock.set_caption(&format!("{who}:"), &text);
-            }
-            // Host controls are advisory: the server asks, and the client is
-            // what actually mutes or stops sharing. Ignoring them meant a host
-            // muting someone did nothing at all on their machine.
-            CallUpdate::Participant(mattermost_calls::CallsEvent::HostMuteRequest { .. }) => {
-                let muted = self.state.borrow().call.as_ref().is_some_and(|c| c.muted);
-                if !muted {
-                    self.toggle_mute();
-                    self.toast("The host muted you.");
-                }
-            }
-            CallUpdate::Participant(mattermost_calls::CallsEvent::HostScreenOffRequest {
-                ..
-            }) => {
-                if self
-                    .state
-                    .borrow()
-                    .call
-                    .as_ref()
-                    .is_some_and(|c| c.screen.is_some())
-                {
-                    self.toggle_screen();
-                    self.toast("The host stopped your screen share.");
-                }
-            }
-            CallUpdate::Participant(mattermost_calls::CallsEvent::HostLowerHandRequest {
-                ..
-            }) => {
-                let raised = {
-                    let st = self.state.borrow();
-                    st.call
-                        .as_ref()
-                        .is_some_and(|c| c.hands.iter().any(|id| id == &st.me.id))
-                };
-                if raised {
-                    self.toggle_hand();
-                    self.toast("The host lowered your hand.");
-                }
-            }
-            CallUpdate::Participant(mattermost_calls::CallsEvent::HostRemoved { .. }) => {
-                self.toast("The host removed you from the call.");
-                self.toggle_call();
-            }
-            CallUpdate::Participant(mattermost_calls::CallsEvent::HostChanged {
-                host_id, ..
-            }) => {
-                if let Some(call) = self.state.borrow_mut().call.as_mut() {
-                    call.host_id = host_id;
-                }
-                self.refresh_call_ui();
-            }
-            CallUpdate::Participant(mattermost_calls::CallsEvent::UserMuted {
-                user_id,
-                muted,
-                ..
-            }) => {
-                if let Some(call) = self.state.borrow_mut().call.as_mut() {
-                    if muted {
-                        call.muted_users.insert(user_id);
-                    } else {
-                        call.muted_users.remove(&user_id);
-                    }
-                }
-                self.refresh_call_ui();
-            }
-            CallUpdate::Participant(mattermost_calls::CallsEvent::UserRaisedHand {
-                user_id,
-                raised_at,
-                ..
-            }) => {
-                if let Some(call) = self.state.borrow_mut().call.as_mut() {
-                    call.hands.retain(|id| id != &user_id);
-                    // Zero means the hand went back down.
-                    if raised_at > 0 {
-                        // Appended, not prepended: the queue is who asked
-                        // first.
-                        call.hands.push(user_id.clone());
-                    }
-                }
-                self.refresh_call_ui();
-            }
-            CallUpdate::Participant(mattermost_calls::CallsEvent::UserReacted {
-                user_id,
-                reaction,
-                ..
-            }) => {
-                // In the dock rather than as a toast: a reaction is about the
-                // call, and it belongs where the call is. It clears itself,
-                // because a reaction is a moment and not a state.
-                let who = self.user_name(&user_id);
-                let glyph = if reaction.literal.is_empty() {
-                    crate::emoji::label(&reaction.name)
-                } else {
-                    reaction.literal.clone()
-                };
-                self.dock.set_caption(&who, &glyph);
-                let ui = self.clone();
-                glib::timeout_add_local_once(std::time::Duration::from_secs(4), move || {
-                    ui.dock.set_caption("", "");
-                });
-            }
-            CallUpdate::MuteChanged { muted } => {
-                if let Some(call) = self.state.borrow_mut().call.as_mut() {
-                    call.muted = muted;
-                }
-                self.refresh_call_ui();
-            }
-            CallUpdate::State(state) => {
-                let mut st = self.state.borrow_mut();
-                if let Some(call) = st.call.as_mut() {
-                    call.recording = is_running(state.recording.as_ref());
-                    call.host_id = state.host_id.clone();
-                    call.sessions = state
-                        .sessions
-                        .iter()
-                        .map(|s| (s.user_id.clone(), s.session_id.clone()))
-                        .collect();
-                    call.muted_users = state
-                        .sessions
-                        .iter()
-                        .filter(|s| !s.unmuted)
-                        .map(|s| s.user_id.clone())
-                        .collect();
-                    call.hands = state
-                        .sessions
-                        .iter()
-                        .filter(|s| s.raised_hand > 0)
-                        .map(|s| (s.raised_hand, s.user_id.clone()))
-                        .collect::<std::collections::BTreeSet<_>>()
-                        .into_iter()
-                        .map(|(_, id)| id)
-                        .collect();
-                    call.roster = state
-                        .sessions
-                        .iter()
-                        .map(|s| (s.session_id.clone(), s.user_id.clone()))
-                        .collect();
-                    let channel = call.channel_id.clone();
-                    st.active_calls.insert(channel, participants(&state));
-                }
-                drop(st);
-                self.refresh_call_ui();
-            }
-            CallUpdate::Participant(mattermost_calls::CallsEvent::UserVideo {
-                session_id,
-                on: false,
-                ..
-            }) => self.drop_video(&session_id, mattermost_calls::protocol::track_type::VIDEO),
-            CallUpdate::Participant(mattermost_calls::CallsEvent::UserLeft {
-                session_id, ..
-            }) => {
-                use mattermost_calls::protocol::track_type as tt;
-                self.drop_video(&session_id, tt::SCREEN);
-                self.drop_video(&session_id, tt::VIDEO);
-            }
-            CallUpdate::Participant(mattermost_calls::CallsEvent::JobState { state, .. }) => {
-                if state.job_type != "recording" {
-                    return;
-                }
-                if let Some(call) = self.state.borrow_mut().call.as_mut() {
-                    call.recording = is_running(Some(&state));
-                }
-                self.refresh_call_ui();
-            }
-            CallUpdate::Connected(false) | CallUpdate::Ended => {
-                self.close_videos();
-                self.state.borrow_mut().call = None;
-                self.refresh_call_ui();
-                self.toast("The call ended.");
-            }
-            CallUpdate::Error(e) => self.toast(&format!("Call error: {e}")),
-            _ => {}
-        }
-    }
-
     // ------------------------------------------------------------ ws handling
 
     fn apply_event(self: &Rc<Self>, event: Event) {
         // Calls traffic arrives as plugin-namespaced events and never overlaps
         // with the core event set, so it is cheapest to split it off first.
-        if let Some(calls) = mattermost_calls::signaling::parse(&event) {
-            self.apply_calls_event(calls);
+        if let Some(event) = gomon::plugin::parse_event(&event) {
+            self.apply_gomon_event(event);
             return;
         }
         if let Event::Other {
@@ -6994,105 +6371,6 @@ impl Ui {
             self.refresh_title();
         }
     }
-
-    /// Keeps the sidebar's "call in progress" marker and the channel banner
-    /// honest. Joining is a separate, explicit action.
-    fn apply_calls_event(self: &Rc<Self>, event: mattermost_calls::CallsEvent) {
-        use mattermost_calls::CallsEvent as Ev;
-        let mut touched = true;
-        let mut ring: Option<String> = None;
-        let mut stop_ringing = false;
-        {
-            let mut st = self.state.borrow_mut();
-            match event {
-                Ev::CallStarted { channel_id, .. } => {
-                    // Worth interrupting someone for only where a call is
-                    // addressed to them: a DM, or a group they are in. A busy
-                    // public channel starting calls all day is not a doorbell.
-                    let direct = st.channel(&channel_id).is_some_and(|c| {
-                        matches!(c.r#type, ChannelType::Direct | ChannelType::Group)
-                    });
-                    if direct && st.call.is_none() {
-                        ring = Some(channel_id.clone());
-                    }
-                    st.active_calls.entry(channel_id).or_default();
-                }
-                Ev::CallEnded { channel_id } => {
-                    st.active_calls.remove(&channel_id);
-                    // Nothing left to answer.
-                    stop_ringing = true;
-                }
-                // Answered or dismissed on another device. It has to be
-                // handled here rather than in the joined-call path: while
-                // being rung there is no call of ours, and that path returns
-                // early when there is not.
-                Ev::UserDismissedNotification { .. } => stop_ringing = true,
-                // The server only sends a full roster to the joiner, so the
-                // list has to follow the individual comings and goings too —
-                // otherwise the banner keeps claiming a call we have left.
-                Ev::UserJoined {
-                    channel_id,
-                    user_id,
-                    ..
-                } => {
-                    let people = st.active_calls.entry(channel_id).or_default();
-                    // One person can be in a call from two devices, which is
-                    // two sessions but still one face.
-                    if !people.contains(&user_id) {
-                        people.push(user_id);
-                    }
-                }
-                Ev::UserLeft {
-                    channel_id,
-                    user_id,
-                    ..
-                } => {
-                    if let Some(people) = st.active_calls.get_mut(&channel_id) {
-                        people.retain(|id| id != &user_id);
-                        if people.is_empty() {
-                            st.active_calls.remove(&channel_id);
-                        }
-                    }
-                }
-                Ev::CallState { channel_id, state } => {
-                    let people = participants(&state);
-                    if people.is_empty() {
-                        st.active_calls.remove(&channel_id);
-                    } else {
-                        st.active_calls.insert(channel_id, people);
-                    }
-                }
-                _ => touched = false,
-            }
-        }
-        if stop_ringing {
-            self.stop_ringing();
-        }
-        if let Some(channel_id) = ring {
-            self.ring(&channel_id);
-        }
-        if touched {
-            self.channels.refresh(&self.state, &self.avatars);
-            self.refresh_call_ui();
-        }
-    }
-}
-
-/// The distinct people in a call. A roster is keyed by *session*, and one
-/// person joining from two devices holds two of them.
-fn participants(state: &mattermost_calls::protocol::CallState) -> Vec<String> {
-    let mut people: Vec<String> = Vec::with_capacity(state.sessions.len());
-    for session in &state.sessions {
-        if !people.contains(&session.user_id) {
-            people.push(session.user_id.clone());
-        }
-    }
-    people
-}
-
-/// Whether a recording/transcription job is actually running right now.
-fn is_running(job: Option<&mattermost_calls::protocol::JobState>) -> bool {
-    job.is_some_and(|j| j.start_at > 0 && j.end_at == 0 && j.err.is_empty())
 }
 
 /// Post authors are not included in a feed response, so hydrate them before
@@ -7226,21 +6504,15 @@ fn bootstrap(ui: Rc<Ui>, on_auth_failure: Option<Box<dyn FnOnce()>>) {
     runtime::spawn(
         async move {
             let boot = Bootstrap::run(&client, None, None, 0).await?;
-            // Calls discovery is optional: the plugin may not be installed.
-            let calls = mattermost_calls::discover(&client)
+            // Calls are optional: the plugin may not be installed.
+            let gomon = gomon::plugin::is_enabled(&client)
                 .await
-                .inspect_err(|e| tracing::warn!(error = %e, "calls discovery failed"))
-                .ok();
-            let active = match &calls {
-                Some(_) => mattermost_calls::config::all_channel_states(&client)
-                    .await
-                    .unwrap_or_default(),
-                None => Vec::new(),
-            };
-            Ok::<_, mattermost_api::Error>((boot, calls, active))
+                .inspect_err(|e| tracing::warn!(error = %e, "calls plugin check failed"))
+                .unwrap_or(false);
+            Ok::<_, mattermost_api::Error>((boot, gomon))
         },
         move |result| {
-            let (boot, calls, active) = match result {
+            let (boot, gomon) = match result {
                 Ok(v) => v,
                 Err(e) => {
                     // A refused token is spent; anything else (server down,
@@ -7288,14 +6560,7 @@ fn bootstrap(ui: Rc<Ui>, on_auth_failure: Option<Box<dyn FnOnce()>>) {
                     .map(|p| p.name.clone())
                     .collect();
                 st.users_fetched_at = glib::real_time() / 1000;
-                st.calls = calls;
-                st.active_calls = active
-                    .into_iter()
-                    .filter_map(|c| {
-                        let call = c.call?;
-                        Some((c.channel_id, participants(&call)))
-                    })
-                    .collect();
+                st.gomon = gomon;
 
                 ws_url = st.client.websocket_url();
                 token = st.client.token().unwrap_or_default();
@@ -7316,6 +6581,7 @@ fn bootstrap(ui: Rc<Ui>, on_auth_failure: Option<Box<dyn FnOnce()>>) {
             if let Some(id) = initial_channel {
                 ui.dispatch(Action::SelectChannel(id));
             }
+            ui.autocall();
 
             // --- live updates
             // Inside the runtime guard: `connect` spawns its own task, and
@@ -7489,30 +6755,55 @@ fn screenshot_and_quit(window: &adw::ApplicationWindow) {
     };
     let window = window.clone();
     // Before the first frame `to_node` yields nothing, so give the compositor
-    // a beat rather than racing it.
-    glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
-        let paintable = gtk::WidgetPaintable::new(Some(&window));
-        let snapshot = gtk::Snapshot::new();
-        paintable.snapshot(&snapshot, window.width() as f64, window.height() as f64);
-        match snapshot.to_node().and_then(|node| {
-            window
-                .native()
-                .and_then(|n| n.renderer())
-                .map(|r| r.render_texture(&node, None))
-        }) {
-            Some(texture) => {
+    // a beat rather than racing it. A live session needs longer — sign-in, a
+    // call to join — so `MATRAS_SCREENSHOT_AFTER` takes milliseconds.
+    let after = std::env::var("MATRAS_SCREENSHOT_AFTER")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .unwrap_or(800);
+    glib::timeout_add_local_once(std::time::Duration::from_millis(after), move || {
+        // Painted right after a frame, when the layout is fresh: from a bare
+        // timeout a window that relayouts often (a call, with voice activity
+        // moving) has a pending allocation and paints nothing.
+        let Some(clock) = window.frame_clock() else {
+            tracing::error!("screenshot failed: no frame clock");
+            return;
+        };
+        let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
+        let id = clock.connect_after_paint({
+            let handler = handler.clone();
+            let window = window.clone();
+            move |clock| {
+                let paintable = gtk::WidgetPaintable::new(Some(&window));
+                let snapshot = gtk::Snapshot::new();
+                paintable.snapshot(&snapshot, window.width() as f64, window.height() as f64);
+                let texture = snapshot.to_node().and_then(|node| {
+                    window
+                        .native()
+                        .and_then(|n| n.renderer())
+                        .map(|r| r.render_texture(&node, None))
+                });
+                let Some(texture) = texture else {
+                    // Next frame, then.
+                    window.queue_draw();
+                    return;
+                };
                 if let Err(e) = texture.save_to_png(&path) {
                     tracing::error!("screenshot failed: {e}");
                 }
+                if let Some(id) = handler.borrow_mut().take() {
+                    clock.disconnect(id);
+                }
+                // Quit, not close: closing hides the window and leaves the
+                // app running in the background, which is right for a person
+                // and wrong for a one-shot render that is supposed to end.
+                match window.application() {
+                    Some(app) => app.quit(),
+                    None => window.close(),
+                }
             }
-            None => tracing::error!("screenshot failed: nothing rendered yet"),
-        }
-        // Quit, not close: closing hides the window and leaves the app
-        // running in the background, which is right for a person and
-        // wrong for a one-shot render that is supposed to end.
-        match window.application() {
-            Some(app) => app.quit(),
-            None => window.close(),
-        }
+        });
+        *handler.borrow_mut() = Some(id);
+        window.queue_draw();
     });
 }

@@ -1,24 +1,25 @@
-//! Joins a real call, unmutes, and logs what the wire actually carries.
+//! Joins a gomon call as a headless participant and logs what the wire
+//! carries — the second party for an end-to-end check of the app.
 //!
 //! ```sh
-//! MM_INSECURE_TLS=1 RUST_LOG=debug \
-//!   cargo run -p matras --example callprobe -- [channel_id] [seconds] [camera]
+//! MM_URL=http://127.0.0.1:8065 MM_USER=lena MM_PASSWORD=x RUST_LOG=debug \
+//!   cargo run -p matras --example callprobe -- <channel_id> [seconds] [camera,screen,mute]
 //! ```
 //!
-//! A third argument of `camera` also turns the webcam on for the run.
+//! Joins the channel's live call, or starts one. It unmutes (unless `mute`)
+//! and sends the default microphone; `camera` and `screen` send a GStreamer
+//! test picture (`MATRAS_CAMERA` / `MATRAS_SCREEN` choose another source).
+//! Every remote track is read and its RTP counted, so the log says whether
+//! media really flows. Credentials: `MM_URL` with `MM_TOKEN`, or with
+//! `MM_USER` / `MM_PASSWORD`.
 //!
-//! With no channel id it calls into the DM with yourself, so the "started a
-//! call" post lands where nobody else sees it. Credentials come from the
-//! session the app saved, or from `MM_URL` / `MM_TOKEN`.
-//!
-//! The audio pipeline is the app's own module, included verbatim rather than
-//! reimplemented — a probe that tests different code tests nothing.
+//! The audio and video pipelines are the app's own modules, included verbatim
+//! rather than reimplemented — a probe that tests different code tests nothing.
 
 use std::time::Duration;
 
-use mattermost_api::ws::WebSocket;
+use gomon::{CallSession, CallUpdate};
 use mattermost_api::Client;
-use mattermost_calls::{CallSession, CallUpdate, JoinOptions};
 
 #[path = "../src/audio.rs"]
 mod audio;
@@ -33,146 +34,145 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "callprobe=debug,mattermost_calls=debug".into()),
+                .unwrap_or_else(|_| "callprobe=debug,gomon=info".into()),
         )
         .init();
 
     let mut args = std::env::args().skip(1);
-    // An empty first argument means "use the DM with myself".
-    let channel_arg = args.next().filter(|s| !s.is_empty());
+    let channel_id = args
+        .next()
+        .ok_or("usage: callprobe <channel_id> [seconds] [extras]")?;
     let seconds: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(30);
-    // Comma-separated extras: `camera`, `record`.
     let extras = args.next().unwrap_or_default();
-    let camera = extras.contains("camera");
-    let record = extras.contains("record");
 
-    let (server, token) = credentials()?;
+    let server = std::env::var("MM_URL")?;
     let client = Client::new(&server)?;
-    client.set_token(token.clone());
-
     let rt = runtime::runtime();
-    let (session, audio, _camera) = rt.block_on(async {
-        let channel_id = match channel_arg {
-            Some(id) => id,
+    rt.block_on(async {
+        match std::env::var("MM_TOKEN") {
+            Ok(token) => client.set_token(token),
+            Err(_) => {
+                let user = std::env::var("MM_USER")?;
+                let password = std::env::var("MM_PASSWORD")?;
+                client.login(&user, &password, None).await?;
+            }
+        }
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })?;
+
+    let (session, audio, _senders) = rt.block_on(async {
+        let live = gomon::plugin::channel_call(&client, &channel_id)
+            .await?
+            .filter(|c| c.is_live());
+        let join_url = match live {
+            Some(call) => {
+                gomon::plugin::join_call(&client, &call.call_id)
+                    .await?
+                    .join_url
+            }
             None => {
-                let me = client.me().await?;
-                let dm = client.create_direct_channel(&me.id, &me.id).await?;
-                tracing::info!(channel = %dm.id, "calling into the DM with myself");
-                dm.id
+                gomon::plugin::start_call(&client, &channel_id, false)
+                    .await?
+                    .join_url
             }
         };
-
-        let discovery = mattermost_calls::discover(&client).await?;
+        let session = CallSession::join(&client, &join_url, "callprobe").await?;
         tracing::info!(
-            version = %discovery.version.version,
-            ice = discovery.ice_servers.len(),
-            dc_signaling = discovery.config.dc_signaling_allowed(),
-            dc_locking = discovery.dc_locking,
-            "discovery"
-        );
-
-        let ws = WebSocket::connect(client.websocket_url(), token);
-        let opts = JoinOptions {
-            channel_id,
-            ..Default::default()
-        };
-        let session = CallSession::join(&client, ws, opts, &discovery).await?;
-        tracing::info!(
-            session = %session.session_id(),
             call_id = %session.call_id(),
+            connection = %session.connection_id(),
             "joined"
         );
 
-        if record {
-            mattermost_calls::set_recording(&client, session.channel_id(), true).await?;
-            tracing::info!("recording started");
-        }
-
         let audio = audio::AudioIo::start(session.clone()).map_err(std::io::Error::other)?;
-        let track = session.unmute().await?;
-        audio.set_track(track);
-        tracing::info!("unmuted; microphone is live");
-
-        let cam = if camera {
-            let track = session.start_video().await?;
-            let sender = video::VideoSender::camera(track).map_err(std::io::Error::other)?;
+        if !extras.contains("mute") {
+            audio.set_track(session.unmute().await?);
+            tracing::info!("unmuted; microphone is live");
+        }
+        let mut senders = Vec::new();
+        if extras.contains("camera") {
+            let source = std::env::var("MATRAS_CAMERA")
+                .unwrap_or_else(|_| "videotestsrc is-live=true pattern=ball".into());
+            let track = session.start_video(640, 480).await?;
+            senders.push(video::VideoSender::from_source(track, &source)?);
             tracing::info!("camera is live");
-            Some(sender)
-        } else {
-            None
-        };
-
-        Ok::<_, Box<dyn std::error::Error>>((session, audio, cam))
+        }
+        if extras.contains("screen") {
+            let source = std::env::var("MATRAS_SCREEN")
+                .unwrap_or_else(|_| "videotestsrc is-live=true pattern=smpte".into());
+            let track = session.start_screen_share(1280, 720).await?;
+            senders.push(video::VideoSender::from_source(track, &source)?);
+            tracing::info!("screen share is live");
+        }
+        Ok::<_, Box<dyn std::error::Error>>((session, audio, senders))
     })?;
 
     // Everything below stays on this thread: `AudioIo` owns the cpal streams,
     // which are not `Send`.
     rt.block_on(async {
         let mut updates = session.subscribe();
+        // Tracks that arrived before the subscription.
+        let mut pending = session
+            .remote_tracks()
+            .into_iter()
+            .map(|t| CallUpdate::RemoteTrack {
+                identity: t.identity,
+                source: t.source,
+                track_sid: t.track_sid,
+                track: t.track,
+            });
         let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
         loop {
-            tokio::select! {
-                _ = tokio::time::sleep_until(deadline) => break,
-                update = updates.recv() => match update {
-                    Ok(CallUpdate::RemoteTrack { session_id, track_type, track }) => {
-                        tracing::info!(%session_id, %track_type, "remote track");
-                        if track_type == mattermost_calls::protocol::track_type::VOICE {
-                            audio.play(session_id, track);
-                        }
-                    }
-                    Ok(CallUpdate::State(state)) => {
-                        tracing::info!(
-                            participants = state.participant_count(),
-                            call_id = %state.id,
-                            recording = ?state.recording,
-                            "roster"
-                        );
-                    }
-                    Ok(other) => tracing::info!(?other, "update"),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::warn!(skipped = n, "lagged");
-                    }
-                    Err(_) => break,
+            let update = match pending.next() {
+                Some(u) => Ok(u),
+                None => tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => break,
+                    u = updates.recv() => u,
                 },
+            };
+            match update {
+                Ok(CallUpdate::RemoteTrack {
+                    identity,
+                    source,
+                    track,
+                    ..
+                }) => {
+                    let kind = source.as_str_name();
+                    tracing::info!(%identity, kind, "remote track");
+                    if source == gomon::proto::TrackSource::Microphone {
+                        audio.play(identity, track);
+                    } else {
+                        // Count video RTP rather than decode it.
+                        tokio::spawn(async move {
+                            let mut packets = 0u64;
+                            while track.read_rtp().await.is_ok() {
+                                packets += 1;
+                                if packets % 200 == 0 {
+                                    tracing::info!(%identity, kind, packets, "video RTP");
+                                }
+                            }
+                        });
+                    }
+                }
+                Ok(CallUpdate::Speakers(s)) => tracing::debug!(?s, "speakers"),
+                Ok(CallUpdate::Snapshot(call)) => tracing::info!(
+                    state = %call.state,
+                    connections = call.connections.len(),
+                    "snapshot"
+                ),
+                Ok(CallUpdate::Ended(reason)) => {
+                    tracing::info!(?reason, "ended");
+                    break;
+                }
+                Ok(other) => tracing::info!(?other, "update"),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    tracing::warn!(skipped = n, "lagged");
+                }
+                Err(_) => break,
             }
         }
     });
 
-    if record {
-        rt.block_on(async {
-            match mattermost_calls::set_recording(&client, session.channel_id(), false).await {
-                Ok(()) => tracing::info!("recording stopped"),
-                Err(e) => tracing::warn!(error = %e, "could not stop the recording"),
-            }
-        });
-    }
     rt.block_on(session.leave())?;
     tracing::info!("left the call");
     Ok(())
-}
-
-fn credentials() -> Result<(String, String), Box<dyn std::error::Error>> {
-    if let (Ok(url), Ok(token)) = (std::env::var("MM_URL"), std::env::var("MM_TOKEN")) {
-        return Ok((url, token));
-    }
-    let path = format!(
-        "{}/.config/{}/session.json",
-        std::env::var("HOME")?,
-        matras_app_id()
-    );
-    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
-    Ok((
-        saved["server"]
-            .as_str()
-            .ok_or("no server in session.json")?
-            .to_string(),
-        saved["token"]
-            .as_str()
-            .ok_or("no token in session.json")?
-            .to_string(),
-    ))
-}
-
-fn matras_app_id() -> &'static str {
-    "ru.toxblh.Matras"
 }

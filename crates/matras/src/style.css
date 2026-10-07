@@ -508,3 +508,33 @@ link:visited {
 .video-pip:hover {
   border-color: alpha(currentColor, 0.4);
 }
+
+.video-pip-name {
+  margin: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: white;
+  background: alpha(black, 0.55);
+}
+
+.gomon-card {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid alpha(currentColor, 0.16);
+}
+
+.gomon-card .live {
+  color: @success_color;
+}
+
+/* The call stage: dark tiles, a green ring on whoever is talking. */
+.gomon-tile {
+  border-radius: 12px;
+  background-color: #1e1e1e;
+  color: white;
+}
+
+.gomon-tile.speaking {
+  box-shadow: inset 0 0 0 3px @success_color;
+}

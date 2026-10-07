@@ -9,7 +9,7 @@ Four crates:
 | Crate | What it is |
 |---|---|
 | `mattermost-api` | Async Mattermost client: REST v4, models, and a reliable WebSocket with replay-aware reconnect. No GTK dependency. |
-| `mattermost-calls` | The Mattermost Calls wire protocol and a WebRTC peer (webrtc-rs). No GTK dependency. |
+| `gomon` | Calls over gomon: the `ru.corp.comms` plugin, the gomon media API and a LiveKit peer on webrtc-rs. No GTK dependency. |
 | `matras` | The application: an adaptive libadwaita window. |
 | `matras-testserver` | A fake Mattermost, real enough to exercise the client end to end. Dev-only. |
 
@@ -90,10 +90,14 @@ for a bot, a CLI, or a different front end.
   cache so launching draws last session's channels immediately. Closing the
   window keeps the process, the socket and the notifications alive — a chat
   client you have to keep a window open for is not one
-- **Calls**: join, mute, share a screen or camera, raise a hand, see who is in
-  the call, and a dock that stays put when you read somewhere else. A call in a
-  DM or a group rings, with Join and Dismiss on the notification; a host can
-  mute or remove someone
+- **Calls** (gomon, the `ru.corp.comms` plugin): start or join from the
+  channel header or the call card in the channel, mute, share a screen or
+  camera, raise a hand, react, see who is in the call, and a dock that stays
+  put when you read somewhere else. An invitation rings with Accept, Audio only
+  and Decline; a moderator can mute, ask to unmute, lower a hand, remove
+  someone or end the call for everyone, and a dropped network rejoins
+  — in a compact dock or a full-window stage with camera tiles and a
+  spotlight for screen shares
 - **Plugins**: the Agents LLM module (streamed answers, thread summaries,
   "catch me up") and reaction notifications
 - Live updates over the websocket, including a correct reliable-reconnect resync
@@ -220,18 +224,27 @@ while let Ok(update) = rx.recv().await {
 Joining a call:
 
 ```rust
-use mattermost_calls::{config, CallSession, JoinOptions};
-
-let discovery = config::discover(&client).await?;
-let call = CallSession::join(
-    &client,
-    ws,
-    JoinOptions { channel_id: channel_id.into(), ..Default::default() },
-    &discovery,
-).await?;
+let started = gomon::plugin::start_call(&client, &channel_id, false).await?;
+let call = gomon::CallSession::join(&client, &started.join_url, "my-device").await?;
 
 let track = call.unmute().await?;   // then write Opus samples into `track`
 ```
+
+A local call needs the test server and a LiveKit dev server:
+
+```sh
+podman run --rm -d --name lk -p 7880:7880 -p 7881:7881 -p 7882:7882/udp \
+  docker.io/livekit/livekit-server:v1.9.12 --dev --bind 0.0.0.0 --node-ip 127.0.0.1
+cargo run -p matras-testserver
+MATRAS_SERVER=http://127.0.0.1:8065 MATRAS_USER=anton MATRAS_PASSWORD=x cargo run -p matras
+# a second participant, headless (sends a test picture with `camera`):
+MM_URL=http://127.0.0.1:8065 MM_USER=lena MM_PASSWORD=x \
+  cargo run -p matras --example callprobe -- <channel_id> 60 camera
+```
+
+`curl -XPOST -H 'Authorization: Bearer tok-uuuuuuuuuuuuuuuuuuuuuuuume' \
+http://127.0.0.1:8065/plugins/ru.corp.comms/api/v1/_dev/ring` makes Lena call
+(or `MM_GOMON_RING_AFTER=<secs>` on the test server).
 
 ## Notes on the protocol
 

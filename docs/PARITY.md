@@ -54,12 +54,19 @@ answers. Deleted on sign-out.
 **Notifications** — the server's own rules, including muted channels; keyed per
 channel so one conversation cannot bury the desktop; click opens the channel.
 
-**Calls** — join, leave, mute, screen share, camera, raise a hand, react, see
-who is in it and what they are doing, live captions, server-side recording,
-host controls (mute one or everyone, stop a share, lower a hand, hand over the
-host role, remove someone, end the call) and obedience to them when they are
-aimed at you. Incoming calls ring with Join and Dismiss, declining a DM call
-tells the caller, and answering elsewhere silences this one.
+**Calls** — gomon (`ru.corp.comms` plugin + gomon media API + LiveKit), with
+matras-mobile `app/products/gomon/` as the reference: start or join from the
+header, the `custom_comms_call` card (live/ended, participants, who did not
+join, recording link, Join), one call at a time (a second start brings the
+active one back), mute, screen share, camera, raise a hand, react, see who is
+in it and what they are sending, moderation as far as the server allows (mute
+one or everyone, ask to unmute, lower a hand, remove, end for everyone) and
+the "you were muted" / "asked to unmute" notices. Invitations ring with Accept,
+Audio only and Decline, are acked while DISPATCHING, and close when answered
+elsewhere; a dropped network rejoins with the redeemed media session. Two
+views of a call: the compact dock, and the full-window stage (grid of camera
+or avatar tiles, a spotlight for a screen share or whoever is talking, pin by
+click, own camera and screen as tiles too; Escape returns to the dock).
 
 **Plugins** — Agents: bot list, streamed answers, thread summaries, "catch me
 up". Reactions-notify: toasts and unread count. Interactive dialogs from any
@@ -89,10 +96,10 @@ on purpose and the reason is written down.
 
 ### Deliberately unused library surface
 
-`mattermost-calls` is usable without this app — for a bot, or a different front
-end — so a couple of its routes have no caller here and are kept anyway:
-`announce_screen_share` (this client announces through `start_screen_share`)
-and `channel_state` (it fetches every channel's call state at once instead).
+`gomon` is usable without this app — for a bot, or a different front end — so
+some of its routes have no caller here and are kept anyway: the in-call chat
+(`chat`, `post_chat`), `lock`, `channel_invitation` (push-notification answers)
+and spotlight in the snapshot.
 
 ### Known ceilings
 

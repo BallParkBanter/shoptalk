@@ -194,6 +194,8 @@ pub fn state() -> SharedState {
         "c-dev".into(),
         vec!["u-lena".into(), "u-mikk".into(), "u-sara".into()],
     );
+    st.call_ids.insert("c-dev".into(), "call-demo".into());
+    st.gomon = true;
 
     Rc::new(RefCell::new(st))
 }
@@ -214,6 +216,17 @@ fn dev_channel_feed() -> ChannelFeed {
             "u-mikk",
             "That explains the joins that hung at exactly ten seconds. Nice find.",
             BASE - 26 * 3_600_000 + 240_000,
+        ),
+        call_card(
+            "p-call-ended",
+            "u-lena",
+            serde_json::json!({
+                "call_id": "call-yesterday", "state": "ENDED", "participants": 0,
+                "participant_names": "Lena Petrova, Mikk Tamm",
+                "missed": "Sara Okafor:no_answer",
+                "recording_url": "https://demo.invalid/rec/call-yesterday",
+            }),
+            BASE - 26 * 3_600_000 + 600_000,
         ),
         // Today.
         post(
@@ -337,6 +350,17 @@ fn dev_channel_feed() -> ChannelFeed {
     );
     posts.push(bot);
 
+    // The call happening now, as the plugin's card.
+    posts.push(call_card(
+        "p-call-live",
+        "u-sara",
+        serde_json::json!({
+            "call_id": "call-demo", "state": "ACTIVE", "participants": 3,
+            "participant_names": "Sara Okafor, Lena Petrova, Mikk Tamm",
+        }),
+        BASE + 1_900_000,
+    ));
+
     feed(posts)
 }
 
@@ -447,6 +471,16 @@ fn post(id: &str, channel: &str, author: &str, message: &str, at: Millis) -> Pos
         update_at: at,
         ..Default::default()
     }
+}
+
+/// A `custom_comms_call` post: the calls plugin's card.
+fn call_card(id: &str, author: &str, props: serde_json::Value, at: Millis) -> Post {
+    let mut card = post(id, "c-dev", author, "", at);
+    card.r#type = gomon::plugin::POST_TYPE.into();
+    if let serde_json::Value::Object(props) = props {
+        card.props = props.into_iter().collect();
+    }
+    card
 }
 
 fn reaction(post_id: &str, user_id: &str, emoji: &str) -> Reaction {

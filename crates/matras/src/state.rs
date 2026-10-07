@@ -16,9 +16,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gomon::CallSession;
 use mattermost_api::models::*;
 use mattermost_api::{Client, WebSocket};
-use mattermost_calls::{CallSession, Discovery};
 
 /// Posts for one channel.
 ///
@@ -149,12 +149,14 @@ pub struct AppState {
     /// Recent posts that name us, newest first.
     pub mentions: Vec<Post>,
 
-    /// Calls discovery, when the plugin is installed and reachable.
-    pub calls: Option<Discovery>,
-    /// Channels with a call in progress, mapped to who is in it. User ids, in
-    /// the order they joined — the sidebar draws the first few faces, and the
-    /// length is the participant count.
+    /// Whether the gomon calls plugin (`ru.corp.comms`) is enabled here.
+    pub gomon: bool,
+    /// Channels with a live call, mapped to who is in it. User ids, in the
+    /// order they joined — the sidebar draws the first few faces. Empty while
+    /// the plugin has not said who.
     pub active_calls: HashMap<String, Vec<String>>,
+    /// Channels with a live call → its call id, which joining needs.
+    pub call_ids: HashMap<String, String>,
     /// The call we are in, if any.
     pub call: Option<ActiveCall>,
 
@@ -171,11 +173,9 @@ pub struct AppState {
     /// When the user map was last refreshed wholesale, so a resync can ask
     /// only for what changed since.
     pub users_fetched_at: Millis,
-    /// Channels we have raised an incoming-call notification for, so it can
-    /// be taken back down when the call ends or is answered elsewhere. The
-    /// dismissal event names a *call*, not a channel, and we hold no mapping
-    /// between the two — so this is the mapping.
-    pub ringing: Vec<String>,
+    /// Invitations we have rung for, so a repeated `incoming` event does not
+    /// ring twice. ponytail: grows by one id per call for the app's lifetime.
+    pub seen_invitations: std::collections::HashSet<String>,
     /// Unread counts for teams other than the current one, so the switcher
     /// can say where something is waiting. Keyed by team id.
     pub team_unreads: HashMap<String, (i64, i64)>,
@@ -212,32 +212,69 @@ pub struct AppState {
 pub struct ActiveCall {
     pub session: Arc<CallSession>,
     pub channel_id: String,
-    pub recording: bool,
-    /// Media session id → user id. The media plane carries no user ids, so
-    /// naming a track means going through the roster.
-    pub roster: HashMap<String, String>,
     /// Dropped with the call, which stops the microphone and speakers.
     pub audio: crate::audio::AudioIo,
     /// Outbound video, if we are sending any. Dropping either stops it.
     pub screen: Option<crate::video::VideoSender>,
     pub camera: Option<crate::video::VideoSender>,
     pub muted: bool,
-    /// Who the SFU last reported as speaking, newest first. Server-side voice
-    /// activity, so it only ever names other people — we are never in here.
+    /// Everyone else, in the order they arrived. Keyed by connection id,
+    /// which is their LiveKit identity: one person on two devices is two.
+    pub people: Vec<CallPeer>,
+    /// Connection ids LiveKit reports as speaking, loudest first. Ours too.
     pub speaking: Vec<String>,
-    /// Who is sharing a screen right now, by user id.
-    pub sharing: Vec<String>,
-    /// Who has their microphone off. The SFU reports mute per session, and
-    /// silence is the default, so absence from this set means unmuted.
-    pub muted_users: std::collections::HashSet<String>,
-    /// Raised hands, oldest first — the order is the queue.
+    /// Raised hands by connection id, oldest first — the order is the queue.
     pub hands: Vec<String>,
-    /// Whose call this is. The host can mute people, end the call and hand the
-    /// role on; everyone else sees none of those controls.
-    pub host_id: String,
-    /// Media session ids by user, needed because host controls address a
-    /// *session* rather than a person.
-    pub sessions: std::collections::HashMap<String, String>,
+    /// What the server lets us do (moderation, hands, reactions).
+    pub can: gomon::media::Caps,
+    /// Host or co-host: may end the call for everyone.
+    pub host: bool,
+    /// The media connection dropped and is being re-established.
+    pub reconnecting: bool,
+    /// Remote cameras and screens by `<connection id>:camera|screen`. Kept
+    /// while muted: a camera turned off is a muted publication, and the same
+    /// track carries the picture again when it comes back.
+    /// With the track sid: a rejoin can briefly show an old and a new one.
+    pub remote_video: HashMap<String, (String, Arc<gomon::TrackRemote>)>,
+}
+
+/// One remote connection in a call.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CallPeer {
+    pub connection_id: String,
+    pub name: String,
+    /// The Mattermost user, when the snapshot has named one (for the avatar).
+    pub user_id: Option<String>,
+    pub muted: bool,
+    pub camera: bool,
+    pub screen: bool,
+}
+
+impl ActiveCall {
+    pub fn peer(&self, connection_id: &str) -> Option<&CallPeer> {
+        self.people
+            .iter()
+            .find(|p| p.connection_id == connection_id)
+    }
+
+    pub fn peer_mut(&mut self, connection_id: &str) -> &mut CallPeer {
+        let at = match self
+            .people
+            .iter()
+            .position(|p| p.connection_id == connection_id)
+        {
+            Some(at) => at,
+            None => {
+                self.people.push(CallPeer {
+                    connection_id: connection_id.to_string(),
+                    muted: true,
+                    ..Default::default()
+                });
+                self.people.len() - 1
+            }
+        };
+        &mut self.people[at]
+    }
 }
 
 pub type SharedState = Rc<RefCell<AppState>>;
@@ -265,8 +302,9 @@ impl AppState {
             threads: HashMap::new(),
             thread_inbox: Vec::new(),
             mentions: Vec::new(),
-            calls: None,
+            gomon: false,
             active_calls: HashMap::new(),
+            call_ids: HashMap::new(),
             call: None,
             drafts: HashMap::new(),
             thread_drafts: HashMap::new(),
@@ -274,7 +312,7 @@ impl AppState {
             last_seen: HashMap::new(),
             preferences: Vec::new(),
             users_fetched_at: 0,
-            ringing: Vec::new(),
+            seen_invitations: Default::default(),
             team_unreads: HashMap::new(),
             bots: Vec::new(),
             pending_files: Vec::new(),

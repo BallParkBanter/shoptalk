@@ -19,9 +19,7 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, FromSample, Sample as _, SampleFormat, SizedSample, StreamConfig};
-use mattermost_calls::{
-    write_audio_sample, CallSession, Sample, TrackLocalStaticSample, TrackRemote,
-};
+use gomon::{write_audio_sample, CallSession, Sample, TrackLocalStaticSample, TrackRemote};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::runtime;

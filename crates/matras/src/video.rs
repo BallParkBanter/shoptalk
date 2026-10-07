@@ -19,11 +19,11 @@
 use std::sync::Arc;
 
 #[cfg(feature = "video")]
+use gomon::TrackRemote;
+#[cfg(feature = "video")]
 use gtk::prelude::*;
 #[cfg(feature = "video")]
 use gtk::{gdk, glib};
-#[cfg(feature = "video")]
-use mattermost_calls::TrackRemote;
 
 /// One decoded picture, in the only form both halves agree on.
 #[cfg(feature = "video")]
@@ -38,24 +38,128 @@ pub struct Frame {
 pub use pipe::{pick_screen, VideoSender};
 
 #[cfg(not(feature = "video"))]
-pub use stub::{pick_screen, show_remote, RemoteView, VideoSender};
+pub use stub::{
+    labelled, pick_screen, pip, preview, show_remote, Feed, Pip, RemoteView, VideoSender,
+};
 
-/// A remote video living in the corner of the window.
+/// One decoded video, shown in as many pictures as want it — the corner
+/// thumbnail and a tile of the call view show the same feed, decoded once.
+///
+/// Pictures are held weakly: a tile that is thrown away simply stops being
+/// painted. The last frame is kept, so a picture attached between frames is
+/// not blank until the next one.
+#[cfg(feature = "video")]
+#[derive(Clone)]
+pub struct Feed(std::rc::Rc<FeedInner>);
+
+#[cfg(feature = "video")]
+struct FeedInner {
+    pictures: std::cell::RefCell<Vec<glib::WeakRef<gtk::Picture>>>,
+    last: std::cell::RefCell<Option<gdk::Texture>>,
+}
+
+#[cfg(feature = "video")]
+impl Feed {
+    /// Paints `frames` into every attached picture until the channel closes.
+    fn from_frames(frames: async_channel::Receiver<Frame>) -> Feed {
+        let feed = Feed(std::rc::Rc::new(FeedInner {
+            pictures: Default::default(),
+            last: Default::default(),
+        }));
+        let weak = std::rc::Rc::downgrade(&feed.0);
+        glib::spawn_future_local(async move {
+            let mut first = true;
+            while let Ok(frame) = frames.recv().await {
+                let Some(inner) = weak.upgrade() else { return };
+                if std::mem::take(&mut first) {
+                    tracing::info!(
+                        width = frame.width,
+                        height = frame.height,
+                        "the first frame of a video decoded"
+                    );
+                }
+                let texture: gdk::Texture = gdk::MemoryTexture::new(
+                    frame.width as i32,
+                    frame.height as i32,
+                    gdk::MemoryFormat::R8g8b8a8,
+                    &glib::Bytes::from_owned(frame.pixels),
+                    frame.stride,
+                )
+                .upcast();
+                inner.pictures.borrow_mut().retain(|p| match p.upgrade() {
+                    Some(picture) => {
+                        picture.set_paintable(Some(&texture));
+                        true
+                    }
+                    None => false,
+                });
+                *inner.last.borrow_mut() = Some(texture);
+            }
+        });
+        feed
+    }
+
+    pub fn attach(&self, picture: &gtk::Picture) {
+        if let Some(texture) = self.0.last.borrow().as_ref() {
+            picture.set_paintable(Some(texture));
+        }
+        self.0.pictures.borrow_mut().push(picture.downgrade());
+    }
+}
+
+/// Our own camera or screen as we send it, for the self view.
+#[cfg(feature = "video")]
+pub fn preview(sender: &mut VideoSender) -> Option<Feed> {
+    sender.take_preview().map(Feed::from_frames)
+}
+
+/// A thumbnail in the corner of the window. Dropping it takes it out.
+#[cfg(feature = "video")]
+pub struct Pip {
+    container: gtk::Box,
+    widget: gtk::Widget,
+}
+
+#[cfg(feature = "video")]
+impl Pip {
+    /// Marks our own picture, which gives way to others where there is room
+    /// for only one.
+    pub fn mark_self(&self) {
+        self.widget.add_css_class("self-view");
+    }
+}
+
+#[cfg(feature = "video")]
+impl Drop for Pip {
+    fn drop(&mut self) {
+        self.container.remove(&self.widget);
+        self.container
+            .set_visible(self.container.first_child().is_some());
+    }
+}
+
+/// A remote video: its decoder, its feed and its corner thumbnail.
 ///
 /// Dropping it takes the picture out of the overlay and stops the decoder,
 /// which is what should happen when the sharer stops or the call ends.
 #[cfg(feature = "video")]
 pub struct RemoteView {
-    container: gtk::Box,
-    widget: gtk::Widget,
+    _pip: Pip,
+    feed: Feed,
     pipeline: pipe::Receiver,
+}
+
+#[cfg(feature = "video")]
+impl RemoteView {
+    pub fn feed(&self) -> Feed {
+        self.feed.clone()
+    }
 }
 
 #[cfg(feature = "video")]
 impl Drop for RemoteView {
     fn drop(&mut self) {
         self.pipeline.stop();
-        self.container.remove(&self.widget);
     }
 }
 
@@ -70,7 +174,7 @@ const BIG_WIDTH: i32 = 960;
 #[cfg(feature = "video")]
 const BIG_HEIGHT: i32 = 540;
 
-/// Shows a remote track as a thumbnail in `container`, expanding on click.
+/// Decodes a remote track and shows it as a thumbnail in `container`.
 #[cfg(feature = "video")]
 pub fn show_remote(
     container: &gtk::Box,
@@ -78,10 +182,21 @@ pub fn show_remote(
     track: Arc<TrackRemote>,
 ) -> Result<RemoteView, String> {
     let (pipeline, frames) = pipe::receive(track)?;
+    let feed = Feed::from_frames(frames);
+    Ok(RemoteView {
+        _pip: pip(container, title, &feed),
+        feed,
+        pipeline,
+    })
+}
 
+/// A video thumbnail with a name on it, expanding on click.
+#[cfg(feature = "video")]
+pub fn pip(container: &gtk::Box, title: &str, feed: &Feed) -> Pip {
     let picture = gtk::Picture::builder()
         .content_fit(gtk::ContentFit::Contain)
         .build();
+    feed.attach(&picture);
     let frame = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .width_request(PIP_WIDTH)
@@ -90,7 +205,7 @@ pub fn show_remote(
         .tooltip_text(format!("{title} — click to expand"))
         .build();
     frame.add_css_class("video-pip");
-    frame.append(&picture);
+    frame.append(&labelled(&picture, title));
 
     let click = gtk::GestureClick::new();
     click.connect_released({
@@ -109,37 +224,45 @@ pub fn show_remote(
     });
     frame.add_controller(click);
 
-    glib::spawn_future_local({
-        let picture = picture.clone();
-        async move {
-            let mut first = true;
-            while let Ok(frame) = frames.recv().await {
-                if std::mem::take(&mut first) {
-                    tracing::info!(
-                        width = frame.width,
-                        height = frame.height,
-                        "the first frame of a remote video decoded"
-                    );
-                }
-                let texture = gdk::MemoryTexture::new(
-                    frame.width as i32,
-                    frame.height as i32,
-                    gdk::MemoryFormat::R8g8b8a8,
-                    &glib::Bytes::from_owned(frame.pixels),
-                    frame.stride,
-                );
-                picture.set_paintable(Some(&texture));
-            }
-        }
-    });
-
     container.append(&frame);
     container.set_visible(true);
-    Ok(RemoteView {
+    Pip {
         container: container.clone(),
         widget: frame.upcast(),
-        pipeline,
-    })
+    }
+}
+
+/// `picture` sized by its parent rather than by the video, with `title` in
+/// its lower-left corner.
+#[cfg(feature = "video")]
+pub fn labelled(picture: &gtk::Picture, title: &str) -> gtk::Widget {
+    // A scrolled window that never scrolls, because it reports no natural
+    // size of its own: without it the picture's natural size (the video's
+    // resolution) wins over the size request, and a 640x480 camera covers
+    // the dock instead of sitting in the corner.
+    let viewport = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::External)
+        .vscrollbar_policy(gtk::PolicyType::External)
+        .child(picture)
+        .build();
+    let overlay = gtk::Overlay::builder()
+        .child(&viewport)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+    // The tile says whose it is: with several cameras up, a face alone is
+    // not always enough.
+    let name = gtk::Label::builder()
+        .label(title)
+        .xalign(0.0)
+        .valign(gtk::Align::End)
+        .halign(gtk::Align::Start)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    name.add_css_class("caption");
+    name.add_css_class("video-pip-name");
+    overlay.add_overlay(&name);
+    overlay.upcast()
 }
 
 /// What the rest of the client sees when video is compiled out: the same
@@ -150,7 +273,7 @@ pub fn show_remote(
 mod stub {
     use std::sync::Arc;
 
-    use mattermost_calls::{TrackLocalStaticSample, TrackRemote};
+    use gomon::{TrackLocalStaticSample, TrackRemote};
 
     const UNAVAILABLE: &str = "video is not available in this build";
 
@@ -168,6 +291,13 @@ mod stub {
         ) -> Result<VideoSender, String> {
             Err(UNAVAILABLE.into())
         }
+
+        pub fn from_source(
+            _track: Arc<TrackLocalStaticSample>,
+            _source: &str,
+        ) -> Result<VideoSender, String> {
+            Err(UNAVAILABLE.into())
+        }
     }
 
     pub async fn pick_screen() -> Result<(u32, std::os::fd::OwnedFd), String> {
@@ -175,6 +305,38 @@ mod stub {
     }
 
     pub struct RemoteView(());
+
+    impl RemoteView {
+        pub fn feed(&self) -> Feed {
+            Feed(())
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct Feed(());
+
+    impl Feed {
+        pub fn attach(&self, _picture: &gtk::Picture) {}
+    }
+
+    pub struct Pip(());
+
+    impl Pip {
+        pub fn mark_self(&self) {}
+    }
+
+    pub fn pip(_container: &gtk::Box, _title: &str, _feed: &Feed) -> Pip {
+        Pip(())
+    }
+
+    pub fn preview(_sender: &mut VideoSender) -> Option<Feed> {
+        None
+    }
+
+    pub fn labelled(picture: &gtk::Picture, _title: &str) -> gtk::Widget {
+        use gtk::prelude::*;
+        picture.clone().upcast()
+    }
 
     pub fn show_remote(
         _container: &gtk::Box,
@@ -191,11 +353,11 @@ mod pipe {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use gomon::{Marshal, Sample, TrackLocalStaticSample, TrackRemote};
     use gstreamer as gst;
     use gstreamer::prelude::*;
     use gstreamer_app as gst_app;
     use gstreamer_video as gst_video;
-    use mattermost_calls::{Marshal, Sample, TrackLocalStaticSample, TrackRemote};
 
     use super::Frame;
     use crate::runtime;
@@ -225,6 +387,8 @@ mod pipe {
     /// A running outbound pipeline. Drop it to stop sending.
     pub struct VideoSender {
         pipeline: gst::Pipeline,
+        /// What we send, small and decoded, for the self view.
+        preview: Option<async_channel::Receiver<Frame>>,
         /// The portal's PipeWire connection, which `pipewiresrc` reads through.
         /// Closing it would kill the capture, so it lives as long as the sender.
         _portal_fd: Option<std::os::fd::OwnedFd>,
@@ -240,6 +404,15 @@ mod pipe {
         /// Encodes the camera into `track`.
         pub fn camera(track: Arc<TrackLocalStaticSample>) -> Result<VideoSender, String> {
             Self::spawn(&camera_launch(&camera_source()?), track, None)
+        }
+
+        /// Encodes any GStreamer source element — what `MATRAS_SCREEN` puts in
+        /// place of the portal, so a share can run with no desktop session.
+        pub fn from_source(
+            track: Arc<TrackLocalStaticSample>,
+            source: &str,
+        ) -> Result<VideoSender, String> {
+            Self::spawn(&camera_launch(source), track, None)
         }
 
         /// Encodes a PipeWire node — the screen or window the portal handed us.
@@ -260,6 +433,9 @@ mod pipe {
         ) -> Result<VideoSender, String> {
             let pipeline = build(launch)?;
             let sink = element::<gst_app::AppSink>(&pipeline, "out")?;
+            let preview = element::<gst_app::AppSink>(&pipeline, "preview")
+                .ok()
+                .map(|sink| frames_from(&sink));
 
             // The encoder runs on a GStreamer thread and the track is written
             // from Tokio, so the handover is a channel rather than a blocking
@@ -309,30 +485,21 @@ mod pipe {
             play(&pipeline)?;
             Ok(VideoSender {
                 pipeline,
+                preview,
                 _portal_fd: portal_fd,
             })
         }
+
+        /// The self-view frames; there is one taker.
+        pub fn take_preview(&mut self) -> Option<async_channel::Receiver<Frame>> {
+            self.preview.take()
+        }
     }
 
-    /// Decodes a remote track into a stream of frames.
-    pub fn receive(
-        track: Arc<TrackRemote>,
-    ) -> Result<(Receiver, async_channel::Receiver<Frame>), String> {
-        let codec = track.codec();
-        let mime = codec.capability.mime_type.to_lowercase();
-        // The SFU registers exactly these two video codecs.
-        let (encoding, decode) = match mime.as_str() {
-            "video/vp8" => ("VP8", "rtpvp8depay ! vp8dec"),
-            "video/av1" => ("AV1", "rtpav1depay ! av1dec"),
-            other => return Err(format!("no decoder for {other}")),
-        };
-
-        let pipeline = build(&receive_launch(encoding, decode, codec.payload_type))?;
-        let src = element::<gst_app::AppSrc>(&pipeline, "in")?;
-        let sink = element::<gst_app::AppSink>(&pipeline, "out")?;
-
-        // Frames are dropped rather than queued when the UI falls behind: a
-        // stale frame is worth less than the latency of catching up on it.
+    /// Decoded RGBA frames out of an appsink. Frames are dropped rather than
+    /// queued when the UI falls behind: a stale frame is worth less than the
+    /// latency of catching up on it.
+    fn frames_from(sink: &gst_app::AppSink) -> async_channel::Receiver<Frame> {
         let (tx, rx) = async_channel::bounded::<Frame>(1);
         sink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
@@ -356,6 +523,27 @@ mod pipe {
                 })
                 .build(),
         );
+        rx
+    }
+
+    /// Decodes a remote track into a stream of frames.
+    pub fn receive(
+        track: Arc<TrackRemote>,
+    ) -> Result<(Receiver, async_channel::Receiver<Frame>), String> {
+        let codec = track.codec();
+        let mime = codec.capability.mime_type.to_lowercase();
+        // The SFU registers exactly these two video codecs.
+        let (encoding, decode) = match mime.as_str() {
+            "video/vp8" => ("VP8", "rtpvp8depay ! vp8dec"),
+            "video/av1" => ("AV1", "rtpav1depay ! av1dec"),
+            other => return Err(format!("no decoder for {other}")),
+        };
+
+        let pipeline = build(&receive_launch(encoding, decode, codec.payload_type))?;
+        let src = element::<gst_app::AppSrc>(&pipeline, "in")?;
+        let sink = element::<gst_app::AppSink>(&pipeline, "out")?;
+
+        let rx = frames_from(&sink);
 
         // The RTP the SFU sends us, byte for byte, is what the depayloader wants.
         runtime::runtime().spawn({
@@ -423,6 +611,10 @@ mod pipe {
     /// PipeWire providers what is actually attached instead of guessing.
     fn camera_source() -> Result<String, String> {
         init()?;
+        // `MATRAS_CAMERA=videotestsrc is-live=true` for a machine with none.
+        if let Ok(source) = std::env::var("MATRAS_CAMERA") {
+            return Ok(source);
+        }
         let monitor = gst::DeviceMonitor::new();
         monitor
             .add_filter(Some("Video/Source"), None)
@@ -449,13 +641,22 @@ mod pipe {
         }
     }
 
+    /// The second branch of an outgoing pipeline's `tee`: a small RGBA copy
+    /// for the self view, a few frames a second being plenty.
+    const PREVIEW: &str = "t. ! queue leaky=downstream max-size-buffers=1 \
+        ! videorate ! videoscale ! videoconvert \
+        ! video/x-raw,format=RGBA,width=320,height=180,framerate=10/1,pixel-aspect-ratio=1/1 \
+        ! appsink name=preview sync=false max-buffers=1 drop=true";
+
     fn camera_launch(source: &str) -> String {
         format!(
             "{source} ! videorate ! videoscale ! videoconvert \
              ! video/x-raw,width=640,height=480,framerate={MAX_FPS}/1 \
+             ! tee name=t \
+             ! queue leaky=downstream max-size-buffers=2 \
              ! vp8enc deadline=1 error-resilient=default keyframe-max-dist=60 \
                target-bitrate={CAMERA_BITRATE} \
-             ! appsink name=out sync=false max-buffers=2 drop=true"
+             ! appsink name=out sync=false max-buffers=2 drop=true {PREVIEW}"
         )
     }
 
@@ -463,9 +664,11 @@ mod pipe {
         format!(
             "pipewiresrc fd={fd} path={node_id} do-timestamp=true \
              ! videorate ! videoconvert ! video/x-raw,framerate={MAX_FPS}/1 \
+             ! tee name=t \
+             ! queue leaky=downstream max-size-buffers=2 \
              ! vp8enc deadline=1 error-resilient=default keyframe-max-dist=60 \
                target-bitrate={SCREEN_BITRATE} \
-             ! appsink name=out sync=false max-buffers=2 drop=true"
+             ! appsink name=out sync=false max-buffers=2 drop=true {PREVIEW}"
         )
     }
 

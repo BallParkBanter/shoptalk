@@ -68,7 +68,7 @@ thread_local! {
 /// callers, so every platform goes through the same code from here on.
 pub fn run() -> gtk::glib::ExitCode {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "matras=debug,mattermost_api=debug,mattermost_calls=debug".into());
+        .unwrap_or_else(|_| "matras=debug,mattermost_api=debug,gomon=debug".into());
     // Android sends stdout to /dev/null, so the desktop's fmt writer would drop
     // every line; route to logcat instead (adb logcat -s Matras). This is the
     // only way to debug anything on-device — a call above all.

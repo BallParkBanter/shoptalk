@@ -156,6 +156,8 @@ pub enum PostAction {
     /// Confirm you have read a priority message, or take it back.
     Acknowledge,
     Unacknowledge,
+    /// Join the gomon call this card is about.
+    JoinCall,
 }
 
 pub struct RowOptions {
@@ -308,6 +310,11 @@ pub fn build(
         let edited = gtk::Label::builder().label("(edited)").xalign(0.0).build();
         edited.add_css_class("message-timestamp");
         body.append(&edited);
+    }
+
+    // The calls plugin's card: live or ended, who, and a way in.
+    if post.r#type == gomon::plugin::POST_TYPE {
+        body.append(&call_card(post, actions));
     }
 
     // A webhook or plugin card. These usually come with an empty message, so
@@ -564,9 +571,7 @@ fn body_with_hover_actions(body: &gtk::Widget, actions: &gtk::Widget) -> gtk::Wi
 }
 
 fn select_text_at(row: &gtk::Widget, x: f64, y: f64) -> Option<gtk::Label> {
-    let Some(mut widget) = row.pick(x, y, gtk::PickFlags::DEFAULT) else {
-        return None;
-    };
+    let mut widget = row.pick(x, y, gtk::PickFlags::DEFAULT)?;
     loop {
         if let Ok(label) = widget.clone().downcast::<gtk::Label>() {
             label.set_selectable(true);
@@ -652,6 +657,100 @@ fn acknowledgement(post: &Post, state: &SharedState, actions: &MessageActions) -
 
 /// One rich card: a coloured stripe, a title that may be a link, some text,
 /// and its fields laid out as label-and-value rows.
+/// The card of a `custom_comms_call` post (mobile `call_post.tsx`). The
+/// plugin edits the post as the call goes, so this is redrawn from its props
+/// every time and holds no state of its own.
+fn call_card(post: &Post, actions: &MessageActions) -> gtk::Widget {
+    let call = gomon::plugin::CallPost::from_props(&post.props);
+    let live = call.is_live();
+
+    let card = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .halign(gtk::Align::Start)
+        .build();
+    card.add_css_class("gomon-card");
+
+    let icon = gtk::Image::from_icon_name(if live {
+        "call-start-symbolic"
+    } else {
+        "call-stop-symbolic"
+    });
+    let title = gtk::Label::builder()
+        .label(if live {
+            "Идёт звонок"
+        } else {
+            "Звонок завершён"
+        })
+        .xalign(0.0)
+        .build();
+    title.add_css_class("heading");
+    if live {
+        icon.add_css_class("live");
+    } else {
+        icon.add_css_class("dim-label");
+    }
+    let head = gtk::Box::builder().spacing(8).build();
+    head.append(&icon);
+    head.append(&title);
+    card.append(&head);
+
+    let line = if live && call.participants > 0 {
+        let n = call.participants as usize;
+        let count = format!(
+            "{n} {}",
+            super::plural_ru(n, "участник", "участника", "участников")
+        );
+        Some(if call.participant_names.is_empty() {
+            count
+        } else {
+            format!("{count}: {}", call.participant_names)
+        })
+    } else if !live && !call.missed.is_empty() {
+        Some(format!("Не присоединились: {}", call.missed.join(", ")))
+    } else {
+        None
+    };
+    if let Some(text) = line {
+        let label = gtk::Label::builder()
+            .label(text)
+            .xalign(0.0)
+            .wrap(true)
+            .build();
+        label.add_css_class("dim-label");
+        card.append(&label);
+    }
+
+    let buttons = gtk::Box::builder().spacing(8).margin_top(4).build();
+    if live && !call.call_id.is_empty() {
+        let join = gtk::Button::builder().label("Присоединиться").build();
+        join.add_css_class("suggested-action");
+        join.add_css_class("pill");
+        join.connect_clicked({
+            let post_action = actions.post_action.clone();
+            let post_id = post.id.clone();
+            move |_| post_action(post_id.clone(), PostAction::JoinCall)
+        });
+        buttons.append(&join);
+    }
+    if let Some(url) = call.recording_url {
+        let recording = gtk::Button::builder().label("Запись").build();
+        recording.add_css_class("pill");
+        recording.connect_clicked(move |button| {
+            gtk::UriLauncher::new(&url).launch(
+                button.root().and_downcast_ref::<gtk::Window>(),
+                gtk::gio::Cancellable::NONE,
+                |_| {},
+            );
+        });
+        buttons.append(&recording);
+    }
+    if buttons.first_child().is_some() {
+        card.append(&buttons);
+    }
+    card.upcast()
+}
+
 fn attachment_card(
     card: &mattermost_api::models::MessageAttachment,
     avatars: &Avatars,
@@ -2613,7 +2712,7 @@ mod tests {
 
     #[test]
     fn long_code_lines_scroll_without_widening_the_message_pane() {
-        assert!(!CODE_SCROLLER_PROPAGATES_NATURAL_WIDTH);
+        const { assert!(!CODE_SCROLLER_PROPAGATES_NATURAL_WIDTH) };
     }
 
     fn names(markup: &str) -> Vec<&str> {
