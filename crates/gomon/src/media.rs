@@ -246,9 +246,28 @@ pub struct Call {
     pub pin: Option<String>,
     #[serde(default)]
     pub created_at: Option<String>,
+    /// The recording in progress, if any (everyone sees it, guests too).
+    #[serde(default)]
+    pub recording: Option<CallRecording>,
+    /// What a moderator may choose when starting one.
+    #[serde(default)]
+    pub recording_options: Option<RecOptions>,
+    /// Telephony, present when the organisation has a SIP trunk.
+    #[serde(default)]
+    pub sip: Option<SipView>,
 }
 
 impl Call {
+    /// Host or co-host: the one who sees the lobby and moderates.
+    pub fn moderator(&self) -> bool {
+        matches!(self.my_role.as_str(), "host" | "cohost")
+    }
+
+    /// Guests waiting for a moderator.
+    pub fn waiting(&self) -> impl Iterator<Item = &Admission> {
+        self.lobby.iter().filter(|a| a.state == "WAITING_LOBBY")
+    }
+
     pub fn is_live(&self) -> bool {
         crate::plugin::is_live_state(&self.state)
     }
@@ -351,6 +370,212 @@ pub struct ChatPage {
     pub can_post: bool,
     #[serde(default)]
     pub moderator: bool,
+    #[serde(default)]
+    pub files: Option<ChatFilesPolicy>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ChatFilesPolicy {
+    #[serde(default)]
+    pub can_upload: bool,
+    /// 0: no limit announced.
+    #[serde(default)]
+    pub max_bytes: u64,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+}
+
+/// A short-lived link to a chat file.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct FileLink {
+    pub url: String,
+    #[serde(default)]
+    pub expires_at: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+// ----------------------------------------------------------------- recording
+
+/// `call.recording` (contracts/openapi-rec.yaml).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CallRecording {
+    pub recording_id: String,
+    /// `REQUESTED`, `STARTING`, `RETRY_PENDING`, `RECORDING`, `STOPPING`,
+    /// `FINALIZING`, then `READY` / `PARTIAL` / `FAILED`.
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub started_at: String,
+    /// Who started it, a display name.
+    #[serde(default)]
+    pub by: String,
+}
+
+impl CallRecording {
+    pub fn starting(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            "REQUESTED" | "STARTING" | "RETRY_PENDING"
+        )
+    }
+    pub fn stopping(&self) -> bool {
+        matches!(self.state.as_str(), "STOPPING" | "FINALIZING")
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RecOptions {
+    /// The default retention, e.g. `90d`.
+    #[serde(default)]
+    pub default: String,
+    #[serde(default)]
+    pub allowed: Vec<String>,
+    /// False: the server has no recording storage.
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub summary_available: bool,
+}
+
+/// `GET /v1/recordings/{id}`: how a stopped recording ended.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RecordingInfo {
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub outcome_reason: Option<String>,
+}
+
+// ----------------------------------------------------------------------- sip
+
+/// One phone line in the call.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Leg {
+    pub leg_id: String,
+    /// `inbound` or `outbound`.
+    #[serde(default)]
+    pub direction: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub number: String,
+    #[serde(default)]
+    pub number_masked: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub sip_status: Option<u32>,
+    #[serde(default)]
+    pub terminal: bool,
+    #[serde(default)]
+    pub requested_by: Option<String>,
+}
+
+impl Leg {
+    pub fn in_flight(&self) -> bool {
+        matches!(self.state.as_str(), "DIALING" | "RINGING")
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DialIn {
+    #[serde(default)]
+    pub numbers: Vec<String>,
+    #[serde(default)]
+    pub pin: Option<String>,
+}
+
+/// `call.sip`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SipView {
+    #[serde(default)]
+    pub dial_in: Option<DialIn>,
+    #[serde(default)]
+    pub legs: Vec<Leg>,
+    #[serde(default)]
+    pub can_dial: bool,
+}
+
+impl SipView {
+    /// Whether there is anything to show: the organisation has telephony.
+    pub fn present(&self) -> bool {
+        self.can_dial
+            || self.dial_in.as_ref().is_some_and(|d| !d.numbers.is_empty())
+            || !self.legs.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DirEmployee {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub number: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PartnerNumber {
+    #[serde(default)]
+    pub number_masked: String,
+    #[serde(rename = "ref", default)]
+    pub reference: i64,
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DirPartner {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub company: String,
+    #[serde(default)]
+    pub numbers: Vec<PartnerNumber>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Directory {
+    #[serde(default)]
+    pub employees: Vec<DirEmployee>,
+    #[serde(default)]
+    pub partners: Vec<DirPartner>,
+}
+
+/// Who to dial: `POST /v1/calls/{id}/sip/dial`'s body.
+#[derive(Debug, Clone)]
+pub enum DialTarget {
+    Number(String),
+    Employee(String),
+    Partner { id: String, reference: i64 },
+}
+
+// --------------------------------------------------------------------- misc
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UserRef {
+    pub id: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct GuestLink {
+    pub link_id: String,
+    #[serde(default)]
+    pub url_token: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub expires_at: String,
 }
 
 // --------------------------------------------------------------------- client
@@ -635,6 +860,211 @@ impl MediaApi {
         Ok(r.message)
     }
 
+    /// Sends a message, optionally with an uploaded file.
+    pub async fn post_chat_file(
+        &self,
+        call_id: &str,
+        text: &str,
+        file_id: &str,
+    ) -> Result<ChatMessage> {
+        #[derive(Deserialize)]
+        struct R {
+            message: ChatMessage,
+        }
+        let r: R = self
+            .cmd(
+                &format!("{}/chat/messages", Self::call_path(call_id)),
+                serde_json::json!({ "text": text, "file_id": file_id }),
+            )
+            .await?;
+        Ok(r.message)
+    }
+
+    pub async fn delete_chat(&self, message_id: i64) -> Result<ChatMessage> {
+        #[derive(Deserialize)]
+        struct R {
+            message: ChatMessage,
+        }
+        let r: R = self
+            .cmd(
+                &format!("/v1/chat/messages/{message_id}/delete"),
+                Value::Null,
+            )
+            .await?;
+        Ok(r.message)
+    }
+
+    /// Uploads a chat file as the raw request body, its name in the query —
+    /// as the web's XHR does. The message that carries it is a second step.
+    pub async fn upload_chat_file(
+        &self,
+        call_id: &str,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<ChatFile> {
+        #[derive(Deserialize)]
+        struct R {
+            file: ChatFile,
+        }
+        let path = format!("{}/chat/files?name={}", Self::call_path(call_id), enc(name));
+        let mut req = self
+            .http
+            .post(format!("{}{path}", self.origin))
+            .header("Content-Type", "application/octet-stream")
+            .body(bytes);
+        if let Some(token) = self.token() {
+            req = req.bearer_auth(token);
+        }
+        let resp = req.send().await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            return Err(media_error(status.as_u16(), &text, &path));
+        }
+        Ok(serde_json::from_str::<R>(&text)?.file)
+    }
+
+    /// A short-lived link to a chat file; `inline` for showing an image.
+    pub async fn file_link(&self, file_id: &str, inline: bool) -> Result<FileLink> {
+        let q = if inline { "?inline=1" } else { "" };
+        self.req(
+            Method::GET,
+            &format!("/v1/chat/files/{}/link{q}", enc(file_id)),
+            None,
+        )
+        .await
+    }
+
+    // ------------------------------------------------- people and the door
+
+    pub async fn make_cohost(&self, call_id: &str, user_id: &str) -> Result<()> {
+        self.cmd_ok(
+            &format!("{}/cohosts", Self::call_path(call_id)),
+            serde_json::json!({ "user_id": user_id }),
+        )
+        .await
+    }
+
+    /// Lets a guest in from the lobby (`admit`) or turns them away.
+    pub async fn admission(&self, admission_id: &str, admit: bool) -> Result<()> {
+        let action = if admit { "admit" } else { "deny" };
+        self.cmd_ok(
+            &format!("/v1/admissions/{}/{action}", enc(admission_id)),
+            Value::Null,
+        )
+        .await
+    }
+
+    /// A guest link valid for a day; the URL is `<origin>/guest/<url_token>`.
+    pub async fn guest_link(&self, call_id: &str) -> Result<GuestLink> {
+        self.cmd(
+            &format!("{}/guest-links", Self::call_path(call_id)),
+            serde_json::json!({ "ttl_seconds": 86400 }),
+        )
+        .await
+    }
+
+    pub fn guest_url(&self, link: &GuestLink) -> String {
+        link.url
+            .clone()
+            .unwrap_or_else(|| format!("{}/guest/{}", self.origin, link.url_token))
+    }
+
+    pub async fn revoke_guest_link(&self, link_id: &str) -> Result<()> {
+        self.cmd_ok(
+            &format!("/v1/guest-links/{}/revoke", enc(link_id)),
+            Value::Null,
+        )
+        .await
+    }
+
+    /// gomon's user directory (synced from Mattermost), for inviting.
+    pub async fn users(&self, q: &str) -> Result<Vec<UserRef>> {
+        #[derive(Deserialize)]
+        struct R {
+            #[serde(default)]
+            users: Vec<UserRef>,
+        }
+        let r: R = self
+            .req(Method::GET, &format!("/v1/users?q={}", enc(q)), None)
+            .await?;
+        Ok(r.users)
+    }
+
+    pub async fn invite(&self, call_id: &str, user_ids: &[&str]) -> Result<()> {
+        self.cmd_ok(
+            &format!("{}/invitations", Self::call_path(call_id)),
+            serde_json::json!({ "invitees": user_ids }),
+        )
+        .await
+    }
+
+    // ------------------------------------------------------------ recording
+
+    /// `mode`: `video` or `audio`; `summary` only if the options offer it.
+    pub async fn start_recording(
+        &self,
+        call_id: &str,
+        retention: &str,
+        mode: &str,
+        summary: bool,
+    ) -> Result<()> {
+        self.cmd_ok(
+            &format!("{}/recording/start", Self::call_path(call_id)),
+            serde_json::json!({ "retention": retention, "mode": mode, "summary": summary }),
+        )
+        .await
+    }
+
+    pub async fn stop_recording(&self, call_id: &str) -> Result<()> {
+        self.cmd_ok(
+            &format!("{}/recording/stop", Self::call_path(call_id)),
+            Value::Null,
+        )
+        .await
+    }
+
+    pub async fn recording(&self, recording_id: &str) -> Result<RecordingInfo> {
+        self.req(
+            Method::GET,
+            &format!("/v1/recordings/{}", enc(recording_id)),
+            None,
+        )
+        .await
+    }
+
+    // ------------------------------------------------------------------ sip
+
+    pub async fn sip_dial(&self, call_id: &str, target: &DialTarget) -> Result<()> {
+        let body = match target {
+            DialTarget::Number(n) => serde_json::json!({ "number": n }),
+            DialTarget::Employee(id) => serde_json::json!({ "user_id": id }),
+            DialTarget::Partner { id, reference } => {
+                serde_json::json!({ "partner_id": id, "partner_ref": reference })
+            }
+        };
+        self.cmd_ok(&format!("{}/sip/dial", Self::call_path(call_id)), body)
+            .await
+    }
+
+    /// `cancel`, `hangup` or `redial`.
+    pub async fn sip_leg(&self, leg_id: &str, action: &str) -> Result<()> {
+        self.cmd_ok(
+            &format!("/v1/sip/legs/{}/{action}", enc(leg_id)),
+            Value::Null,
+        )
+        .await
+    }
+
+    pub async fn sip_directory(&self, q: &str) -> Result<Directory> {
+        self.req(
+            Method::GET,
+            &format!("/v1/sip/directory?q={}", enc(q)),
+            None,
+        )
+        .await
+    }
+
     // ---------------------------------------------------------------- events
 
     /// The current event cursor.
@@ -795,5 +1225,29 @@ mod tests {
     fn idempotency_keys_differ() {
         assert_ne!(idempotency_key(), idempotency_key());
         assert_eq!(idempotency_key().len(), 32);
+    }
+
+    #[test]
+    fn snapshot_parity_parts_parse() {
+        let call: Call = serde_json::from_str(
+            r#"{"call_id":"c","state":"ACTIVE","my_role":"cohost",
+                "lobby":[{"admission_id":"a1","display_name":"Гость","state":"WAITING_LOBBY"},
+                         {"admission_id":"a2","display_name":"X","state":"ADMITTED"}],
+                "recording":{"recording_id":"r","state":"STARTING","started_at":"","by":"Анна"},
+                "recording_options":{"default":"90d","allowed":["90d"],"enabled":true},
+                "sip":{"dial_in":{"numbers":["+7"],"pin":null},"legs":[
+                    {"leg_id":"l","direction":"outbound","state":"RINGING","number":"1",
+                     "number_masked":"1","display_name":"","terminal":false}]}}"#,
+        )
+        .unwrap();
+        assert!(call.moderator());
+        assert_eq!(call.waiting().count(), 1);
+        assert!(call.recording.as_ref().unwrap().starting());
+        let sip = call.sip.unwrap();
+        assert!(sip.present() && !sip.can_dial);
+        assert!(sip.legs[0].in_flight());
+        // An older server without these parts still parses.
+        let bare: Call = serde_json::from_str(r#"{"call_id":"c","state":"ACTIVE"}"#).unwrap();
+        assert!(!bare.moderator() && bare.recording.is_none() && bare.sip.is_none());
     }
 }
