@@ -13,12 +13,13 @@
 //! `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` override the
 //! defaults.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use gomon::proto::{DisconnectReason, TrackSource};
-use gomon::{CallUpdate, Room, Sample, ServerMsg};
+use gomon::{CallUpdate, Rejoin, Room, Sample, ServerMsg, TrackLocalStaticSample};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use tokio::sync::broadcast;
@@ -62,6 +63,38 @@ fn participant_token(room: &str, identity: &str) -> String {
     )
 }
 
+/// Writes 30 s of a 440 Hz tone as real Opus, with its measured level in the
+/// audio-level extension.
+fn spawn_tone(mic: Arc<TrackLocalStaticSample>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut enc =
+            opus::Encoder::new(48_000, opus::Channels::Mono, opus::Application::Voip).unwrap();
+        let mut phase = 0f32;
+        for _ in 0..1500 {
+            let pcm: Vec<f32> = (0..960)
+                .map(|_| {
+                    phase += 440.0 * std::f32::consts::TAU / 48_000.0;
+                    0.3 * phase.sin()
+                })
+                .collect();
+            let rms = (pcm.iter().map(|x| x * x).sum::<f32>() / pcm.len() as f32).sqrt();
+            let dbov = (-20.0 * rms.log10()).clamp(0.0, 127.0) as u8;
+            let sample = Sample {
+                data: enc.encode_vec_float(&pcm, 1500).unwrap().into(),
+                duration: Duration::from_millis(20),
+                ..Default::default()
+            };
+            if gomon::write_audio_sample(&mic, &sample, dbov)
+                .await
+                .is_err()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+}
+
 /// Waits for the first update `pick` accepts.
 async fn expect<T>(
     rx: &mut broadcast::Receiver<CallUpdate>,
@@ -102,24 +135,9 @@ async fn two_rooms_exchange_audio_mute_data_and_leave() {
     assert!(b.participants().iter().any(|p| p.identity == "conn-a"));
     let mut rx = b.subscribe();
 
-    // A publishes Opus. The payload need not be real Opus: the SFU relays RTP.
+    // A publishes a tone with its level: B hears it and sees A speak.
     let mic = a.unmute().await.expect("A publishes its microphone");
-    let writer = tokio::spawn(async move {
-        for i in 0..1500u32 {
-            let sample = Sample {
-                data: vec![0xf8, 0xff, 0xfe, (i % 256) as u8].into(),
-                duration: Duration::from_millis(20),
-                ..Default::default()
-            };
-            if gomon::write_audio_sample(&mic, &sample, if i % 2 == 0 { 30 } else { 90 })
-                .await
-                .is_err()
-            {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    });
+    let writer = spawn_tone(mic);
 
     let track = expect(&mut rx, "A's microphone at B", |u| match u {
         CallUpdate::RemoteTrack {
@@ -150,6 +168,13 @@ async fn two_rooms_exchange_audio_mute_data_and_leave() {
         packet.header.ssrc,
         packet.payload.len()
     );
+
+    expect(&mut rx, "A speaking at B", |u| match u {
+        CallUpdate::Speakers(s) => s.iter().any(|i| i == "conn-a").then_some(()),
+        _ => None,
+    })
+    .await;
+    println!("B sees A speaking");
 
     // Camera and screen share arrive tagged with their source; stopping the
     // share unpublishes it.
@@ -270,5 +295,106 @@ async fn two_rooms_exchange_audio_mute_data_and_leave() {
     drop(a);
     assert!(weak.upgrade().is_none(), "Room leaked a strong reference");
 
+    b.leave().await.unwrap();
+}
+
+/// A loses its signal socket mid-call and rejoins under a new identity, as a
+/// gomon rejoin does (a new seat is a new connection_id); its microphone track
+/// object stays the same, and B hears it again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a LiveKit dev server, see the module docs"]
+async fn a_lost_signal_rejoins_and_media_flows_again() {
+    let url = env("LIVEKIT_URL", "ws://127.0.0.1:7880");
+    let room_name = format!("gomon-rejoin-{}", std::process::id());
+
+    let a = Room::connect(&url, &participant_token(&room_name, "seat-1"))
+        .await
+        .expect("A connects");
+    let b = Room::connect(&url, &participant_token(&room_name, "conn-b"))
+        .await
+        .expect("B connects");
+    let mut rx = b.subscribe();
+    let mut a_rx = a.subscribe();
+    let writer = spawn_tone(a.unmute().await.expect("A publishes"));
+    let first = expect(&mut rx, "A's microphone at B", |u| match u {
+        CallUpdate::RemoteTrack {
+            identity,
+            track_sid,
+            ..
+        } if identity == "seat-1" => Some(track_sid),
+        _ => None,
+    })
+    .await;
+
+    let attempts = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    {
+        let (url, room_name, attempts) = (url.clone(), room_name.clone(), attempts.clone());
+        a.set_rejoin(move || {
+            let n = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let seat = Rejoin::Seat {
+                livekit_url: url.clone(),
+                token: participant_token(&room_name, "seat-2"),
+            };
+            async move {
+                // The first try finds the network still down.
+                if n == 0 {
+                    Rejoin::Retry("offline".into())
+                } else {
+                    seat
+                }
+            }
+        });
+    }
+
+    a.drop_signal();
+    expect(&mut a_rx, "A reconnecting", |u| match u {
+        CallUpdate::Connected(false) => Some(()),
+        CallUpdate::Ended(r) => panic!("A ended instead of rejoining: {r:?}"),
+        _ => None,
+    })
+    .await;
+    expect(&mut a_rx, "A back", |u| match u {
+        CallUpdate::Connected(true) => Some(()),
+        CallUpdate::Ended(r) => panic!("A ended instead of rejoining: {r:?}"),
+        _ => None,
+    })
+    .await;
+    assert_eq!(a.identity(), "seat-2");
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(
+        a.participants().iter().all(|p| p.identity != "seat-1"),
+        "A sees its own old seat as someone else"
+    );
+    println!("A rejoined as seat-2");
+
+    let track = expect(
+        &mut rx,
+        "A's microphone at B after the rejoin",
+        |u| match u {
+            CallUpdate::RemoteTrack {
+                identity,
+                track,
+                track_sid,
+                ..
+            } if identity == "seat-2" => {
+                assert_ne!(track_sid, first);
+                Some(track)
+            }
+            _ => None,
+        },
+    )
+    .await;
+    let (packet, _) = tokio::time::timeout(Duration::from_secs(10), track.read_rtp())
+        .await
+        .expect("RTP within 10 s of the rejoin")
+        .expect("an RTP packet");
+    assert!(!packet.payload.is_empty());
+    println!("B hears A again from the same local track");
+
+    writer.abort();
+    a.leave().await.unwrap();
+    let weak = Arc::downgrade(&a);
+    drop(a);
+    assert!(weak.upgrade().is_none(), "a rejoined Room leaked");
     b.leave().await.unwrap();
 }

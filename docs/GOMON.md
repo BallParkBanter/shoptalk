@@ -175,6 +175,56 @@ Traps, most of them silent:
 * **`Leave` must be written before the socket closes.** The signal writer
   drains its queue when the last sender drops, then closes.
 
+### Losing the transport (`Room::set_rejoin`, `call.rs` `rejoiner`)
+
+A closed signal socket, no pong within the JoinResponse's
+`ping_timeout` (+ one interval), a primary peer connection in `Failed`, or a
+server `Leave` whose `action` is `RESUME`/`RECONNECT` (old servers:
+`can_reconnect`) is a *lost link*, not the end of the call. As the mobile
+engine (`use_call.ts` `transportLost`/`rejoin`) does:
+
+1. `Connected(false)` — the reconnecting banner.
+2. Every 3 s for up to 90 s: the media API snapshot first (an ended call or
+   our connection `REMOVED`/`AUTH_REVOKED` ends the call as `RoomDeleted` /
+   `ParticipantRemoved`, never as a network error), then `/join` with the
+   same media token and device id (the join code was single-use).
+   `invalid_transition`/404 → `RoomDeleted`, `forbidden`/401 →
+   `ParticipantRemoved`, anything else → try again.
+3. A fresh signal socket and two fresh peer connections (a `Link`) replace
+   the old ones inside the same `Room`; the tracks that were published are
+   announced again (`AddTrack` with the same cid, the mute state carried in
+   `muted`) and added to the new publisher. **The `TrackLocalStaticSample`
+   objects are the same**, so the UI's encoders keep writing; a track only
+   binds to the new connection when it is added to it.
+4. `Connected(true)`. Remote tracks of the old link are ended
+   (`TrackEnded`), the new JoinResponse is the roster, and new
+   `RemoteTrack`s follow.
+
+After 90 s: `Ended(<the original reason>)`. A server `Leave` with
+`DISCONNECT` (`ROOM_DELETED`, `PARTICIPANT_REMOVED`, `DUPLICATE_IDENTITY`, …)
+ends at once without a rejoin. Without a rejoin installed (a bare
+`Room::connect`) every loss is `Ended`, as before.
+
+Traps:
+
+* **A new seat is a new identity.** `/join` hands out a new
+  `connection_id`, and our old participant lingers in the LiveKit room until
+  the SFU times it out. `identity()` / `connection_id()` follow the new one;
+  old identities are filtered out of the roster so we never show ourselves
+  as someone else. (`identity()` stays `&str` by leaking one short string per
+  join.)
+* **The same identity can be in the roster twice** for a moment — a remote
+  participant who rejoined under the same identity, old sid leaving after the
+  new one arrived. `ParticipantLeft` is only sent when no sid with that
+  identity remains, and a leaving participant's tracks are ended by sid, not
+  by identity.
+* **Old-link callbacks keep firing** while the old peer connections close.
+  Every callback holds `Weak<Room>` + `Weak<Link>` and does nothing unless
+  its link is the current one.
+* **No LiveKit resume** (`/rtc?reconnect=1&sid=…` + ICE restart): it needs
+  `SyncState` and ICE restarts on both connections, for the short blip a full
+  rejoin also covers a second later. The cost is a fresh seat each time.
+
 ## 5. Server control messages (`conf.rs`)
 
 The media API pushes `{type: reaction|muted|unmute_request, …}` JSON through
@@ -192,13 +242,19 @@ default; run instructions in the file) puts two of our own rooms into a local
 attributed to A's identity; camera and screen share arrive with their
 sources; stopping the share ends it at B; A's mute shows in B's
 `ParticipantUpdate`; a server `SendData` on `conf` is parsed at B; A's leave
-removes it at B; the room is freed.
+removes it at B; the room is freed. The tone A sends is real Opus with its
+measured level, and B must see A in `Speakers`. A second test drops A's
+signal socket: A says `Connected(false)`, its rejoin callback fails once and
+then hands out a seat with a new identity, A says `Connected(true)`, does not
+see its old seat as a participant, and B receives RTP from A's republished
+microphone — written by the same task into the same track object.
 
 With a machine on two interfaces in one network, `--dev` can answer ICE from
 the wrong address (mobile `docs/gomon-native-calls.md`, phase 4); pin
 `rtc.node_ip` and `rtc.interfaces` in a config instead.
 
-Not covered by tests yet: the publisher-primary path, the ping timeout, a
-server-forced mute, `RefreshToken`, the media API against a real comms
-deployment, and resume/reconnect (not implemented: on a dropped transport the
-caller rejoins, as the mobile engine does after LiveKit gives up).
+Not covered by tests yet: the publisher-primary path, the ping timeout (it
+feeds the same rejoin as a closed socket, but a dev server cannot be made to
+stop answering pings), an ICE `Failed` on a live call, a server-forced mute,
+`RefreshToken`, the 90 s give-up, and the media API side of a rejoin against a
+real comms deployment (the verdict mapping is unit-tested).

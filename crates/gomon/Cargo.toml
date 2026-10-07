@@ -35,4 +35,6 @@ tokio-tungstenite = { version = "0.29.0", default-features = false, features = [
 [dev-dependencies]
 base64 = "0.22"
 hmac = "0.12"
+# Real Opus for the speaker test: the SFU only marks speech it can decode.
+opus = "0.4"
 sha2 = "0.10"

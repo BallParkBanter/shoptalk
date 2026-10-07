@@ -1665,6 +1665,7 @@ dependencies = [
  "hmac",
  "livekit-protocol",
  "mattermost-api",
+ "opus",
  "prost",
  "rand 0.9.5",
  "reqwest",

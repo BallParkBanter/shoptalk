@@ -12,13 +12,14 @@ use tokio::task::AbortHandle;
 
 use crate::error::{GomonError, Result};
 use crate::media::{self, Call, MediaApi};
-use crate::room::{CallUpdate, Room};
+use livekit_protocol::DisconnectReason;
+
+use crate::room::{CallUpdate, Rejoin, Room};
 
 pub struct CallSession {
     room: Arc<Room>,
     api: MediaApi,
     call_id: String,
-    connection_id: String,
     snapshot: Arc<Mutex<Option<Call>>>,
     tasks: [AbortHandle; 2],
 }
@@ -65,6 +66,13 @@ impl CallSession {
             }
         };
 
+        room.set_rejoin(rejoiner(
+            api.clone(),
+            call_id.to_string(),
+            device_id.to_string(),
+            Arc::downgrade(&room),
+        ));
+
         let snapshot: Arc<Mutex<Option<Call>>> = Arc::default();
         let wake = Arc::new(Notify::new());
         // Events are only a wake-up; bursts coalesce in the Notify.
@@ -96,7 +104,6 @@ impl CallSession {
             room,
             api,
             call_id: call_id.to_string(),
-            connection_id: seat.connection_id,
             snapshot,
             tasks: [watcher.abort_handle(), refresher.abort_handle()],
         }))
@@ -114,9 +121,10 @@ impl CallSession {
         &self.call_id
     }
 
-    /// Our seat, and our LiveKit identity.
+    /// Our seat, and our LiveKit identity. A rejoin takes a new seat, so
+    /// this can change during the call.
     pub fn connection_id(&self) -> &str {
-        &self.connection_id
+        self.room.identity()
     }
 
     /// The latest server snapshot; [`CallUpdate::Snapshot`] carries the next.
@@ -131,14 +139,14 @@ impl CallSession {
     /// A reaction key from [`crate::conf::REACTIONS`].
     pub async fn react(&self, reaction: &str) -> Result<()> {
         self.api
-            .react(&self.call_id, reaction, &self.connection_id)
+            .react(&self.call_id, reaction, self.connection_id())
             .await
     }
 
     /// Leaves: the seat first, so others see us go at once, then the room.
     pub async fn leave(&self) -> Result<()> {
         self.stop_tasks();
-        if let Err(e) = self.api.leave(&self.connection_id).await {
+        if let Err(e) = self.api.leave(self.connection_id()).await {
             tracing::debug!(error = %e, "gomon: leave");
         }
         self.room.leave().await
@@ -168,6 +176,70 @@ impl Drop for CallSession {
     }
 }
 
+/// The mobile engine's `rejoin`, for [`Room::set_rejoin`]: ask the snapshot
+/// first, so an ended call or a removal is never retried as a network
+/// problem, then take a new seat with the media token we hold (the join
+/// code was single-use).
+fn rejoiner(
+    api: MediaApi,
+    call_id: String,
+    device_id: String,
+    room: std::sync::Weak<Room>,
+) -> impl Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Rejoin> + Send>>
+       + Send
+       + Sync
+       + 'static {
+    move || {
+        let (api, call_id, device_id, room) = (
+            api.clone(),
+            call_id.clone(),
+            device_id.clone(),
+            room.clone(),
+        );
+        Box::pin(async move {
+            let Some(me) = room.upgrade().map(|r| r.identity().to_string()) else {
+                return Rejoin::End(DisconnectReason::ClientInitiated);
+            };
+            match api.call(&call_id).await {
+                Ok(call) => {
+                    if let Some(why) = call.exit_reason(&me) {
+                        return Rejoin::End(exit_to_reason(why));
+                    }
+                }
+                Err(e) => return refused(e),
+            }
+            match api.join(&call_id, &device_id).await {
+                Ok(seat) => Rejoin::Seat {
+                    livekit_url: seat.livekit_url,
+                    token: seat.token,
+                },
+                Err(e) => refused(e),
+            }
+        })
+    }
+}
+
+/// A snapshot's exit reason as the `Ended` the UI already understands.
+fn exit_to_reason(why: &str) -> DisconnectReason {
+    match why {
+        "REMOVED" | "AUTH_REVOKED" => DisconnectReason::ParticipantRemoved,
+        _ => DisconnectReason::RoomDeleted,
+    }
+}
+
+/// A media API error during a rejoin: a verdict, or the network still down.
+fn refused(e: GomonError) -> Rejoin {
+    match (e.code(), e.status()) {
+        (Some("invalid_transition"), _) | (_, Some(404)) => {
+            Rejoin::End(DisconnectReason::RoomDeleted)
+        }
+        (Some("forbidden"), _) | (_, Some(401)) => {
+            Rejoin::End(DisconnectReason::ParticipantRemoved)
+        }
+        _ => Rejoin::Retry(e.to_string()),
+    }
+}
+
 /// The app spawns joins on its runtime, so they must stay `Send`; this fails
 /// to compile if a guard is ever held across an `await` again.
 #[allow(dead_code, unreachable_code, clippy::diverging_sub_expression)]
@@ -175,4 +247,44 @@ fn join_futures_are_send(client: &mattermost_api::Client, api: MediaApi) {
     fn send<T: Send>(_: T) {}
     send(CallSession::join(client, "", ""));
     send(CallSession::join_with(api, "", ""));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn media(status: u16, code: &str) -> GomonError {
+        GomonError::Media {
+            status,
+            code: code.into(),
+            message: String::new(),
+        }
+    }
+
+    #[test]
+    fn rejoin_ends_on_verdicts_and_retries_the_network() {
+        let end = |r| matches!(r, Rejoin::End(_));
+        assert!(end(refused(media(409, "invalid_transition"))));
+        assert!(end(refused(media(404, "not_found"))));
+        assert!(matches!(
+            refused(media(403, "forbidden")),
+            Rejoin::End(DisconnectReason::ParticipantRemoved)
+        ));
+        assert!(matches!(
+            refused(media(503, "unavailable")),
+            Rejoin::Retry(_)
+        ));
+        assert!(matches!(
+            refused(GomonError::Timeout("x")),
+            Rejoin::Retry(_)
+        ));
+        assert_eq!(
+            exit_to_reason("REMOVED"),
+            DisconnectReason::ParticipantRemoved
+        );
+        assert_eq!(
+            exit_to_reason("SESSION_ENDED"),
+            DisconnectReason::RoomDeleted
+        );
+    }
 }

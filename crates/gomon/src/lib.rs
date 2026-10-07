@@ -43,7 +43,7 @@ pub use call::CallSession;
 pub use conf::ServerMsg;
 pub use error::{GomonError, Result};
 pub use media::MediaApi;
-pub use room::{write_audio_sample, CallUpdate, RemoteTrack, Room};
+pub use room::{write_audio_sample, CallUpdate, Rejoin, RemoteTrack, Room};
 
 /// The LiveKit protocol types `CallUpdate` speaks in (`ParticipantInfo`,
 /// `TrackSource`, `DisconnectReason`, …).
