@@ -1043,6 +1043,21 @@ impl Ui {
                 self.invite(arg, &name.unwrap_or_default())
             }
             "dial" => self.dial(DialTarget::Number(arg.to_string())),
+            // `dialtones=<number>/<keys>`: dial, and once it has answered
+            // (the testserver answers after 5 s) press the keys.
+            "dialtones" => {
+                let (number, keys) = arg.split_once('/').unwrap_or((arg, ""));
+                self.dial(DialTarget::Number(number.to_string()));
+                let ui = self.clone();
+                // Spaced as fingers would press them.
+                for (i, key) in keys.chars().enumerate() {
+                    let ui = ui.clone();
+                    glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(7000 + 300 * i as u64),
+                        move || ui.send_tone(key),
+                    );
+                }
+            }
             "remove" => {
                 let target = ext.snapshot.borrow().as_ref().and_then(|c| {
                     let me = ext.cur()?.me;
@@ -2471,6 +2486,7 @@ impl Ui {
             async move { session.send_dtmf(key).await },
             move |result| match result {
                 Ok(()) => {
+                    tracing::debug!(%key, "DTMF tone sent");
                     // The last 16 keys, as the mobile keypad shows them.
                     if let Some(ext) = ui.ext() {
                         let sent = format!("{}{key}", ext.phone_sent.text());
@@ -2479,7 +2495,10 @@ impl Ui {
                             .set_text(&sent.chars().skip(skip).collect::<String>());
                     }
                 }
-                Err(e) => ui.toast(&format!("Не удалось отправить тон: {}", human_error(&e))),
+                Err(e) => {
+                    tracing::warn!(error = %e, "DTMF tone failed");
+                    ui.toast(&format!("Не удалось отправить тон: {}", human_error(&e)))
+                }
             },
         );
     }
