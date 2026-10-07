@@ -64,7 +64,7 @@ pub(crate) fn android_rustls_config() -> rustls::ClientConfig {
 
 /// The connector for [`tokio_tungstenite::connect_async_tls_with_config`].
 /// `None` means the default — verify normally.
-pub(crate) fn ws_connector() -> Option<tokio_tungstenite::Connector> {
+pub fn ws_connector() -> Option<tokio_tungstenite::Connector> {
     if !insecure() {
         return None;
     }

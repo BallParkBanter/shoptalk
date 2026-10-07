@@ -107,6 +107,13 @@ impl Client {
         })
     }
 
+    /// The underlying HTTP client, for services other than Mattermost that
+    /// must share its TLS setup (Android roots, `MM_INSECURE_TLS`) but not its
+    /// auth or error shape.
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
     pub fn site_url(&self) -> &str {
         &self.base
     }
