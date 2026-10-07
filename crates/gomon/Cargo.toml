@@ -8,6 +8,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+bytes = "1"
 futures-util.workspace = true
 livekit-protocol = "0.8"
 mattermost-api = { version = "0.1.0", path = "../mattermost-api" }

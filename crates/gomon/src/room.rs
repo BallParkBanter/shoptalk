@@ -61,6 +61,7 @@ use webrtc::media::Sample;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
+use webrtc::rtcp::payload_feedbacks::full_intra_request::FullIntraRequest;
 use webrtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
 use webrtc::rtp_transceiver::rtp_codec::RTPCodecType;
 use webrtc::rtp_transceiver::rtp_sender::RTCRtpSender;
@@ -358,6 +359,8 @@ pub struct Room {
     rejoin: StdMutex<Option<RejoinFn>>,
     /// A rejoin is under way; link losses meanwhile are its business.
     reconnecting: AtomicBool,
+    /// Keyframe requests (PLI/FIR) for our video, by track id.
+    keyframes: StdMutex<HashMap<String, Arc<tokio::sync::Notify>>>,
 }
 
 fn target_index(target: SignalTarget) -> usize {
@@ -365,6 +368,26 @@ fn target_index(target: SignalTarget) -> usize {
         SignalTarget::Publisher => 0,
         SignalTarget::Subscriber => 1,
     }
+}
+
+/// RFC 4733 event code of a keypad key (`call_core/sip.ts` `dtmfCode`).
+fn dtmf_code(digit: char) -> Option<u32> {
+    match digit {
+        '0'..='9' => digit.to_digit(10),
+        '*' => Some(10),
+        '#' => Some(11),
+        _ => None,
+    }
+}
+
+fn dtmf_packet(digit: char) -> Option<DataPacket> {
+    Some(DataPacket {
+        value: Some(data_packet::Value::SipDtmf(proto::SipDtmf {
+            code: dtmf_code(digit)?,
+            digit: digit.to_string(),
+        })),
+        ..Default::default()
+    })
 }
 
 fn now_ms() -> i64 {
@@ -450,6 +473,7 @@ impl Room {
             closed: AtomicBool::new(false),
             rejoin: StdMutex::new(None),
             reconnecting: AtomicBool::new(false),
+            keyframes: StdMutex::default(),
         });
         room.attach(&link, &join, signal_rx);
 
@@ -718,6 +742,35 @@ impl Room {
         link.negotiate().await
     }
 
+    /// Fires when the SFU asks for a keyframe of `track` (one of ours, from
+    /// [`Room::start_video`] or [`Room::start_screen_share`]). The encoder
+    /// feeding it should then emit one; the same notify serves the track
+    /// across rejoins.
+    pub fn keyframe_requests(&self, track: &TrackLocalStaticSample) -> Arc<tokio::sync::Notify> {
+        self.keyframes
+            .lock()
+            .unwrap()
+            .entry(track.id().to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// Sends a DTMF tone to the room's phone (SIP) participants — a keypad
+    /// key, `0`–`9`, `*` or `#`, as livekit-client's `publishDtmf` does.
+    pub async fn send_dtmf(&self, digit: char) -> Result<()> {
+        let packet = dtmf_packet(digit)
+            .ok_or_else(|| GomonError::Protocol(format!("not a DTMF key: {digit}")))?;
+        let link = self.link();
+        let reliable = link
+            .data_channels
+            .first()
+            .ok_or_else(|| GomonError::Disconnected("no data channel".into()))?;
+        reliable
+            .send(&bytes::Bytes::from(packet.encode_to_vec()))
+            .await?;
+        Ok(())
+    }
+
     async fn set_muted(&self, slot: Slot, muted: bool) {
         if let Some(local) = self.slot(slot).lock().await.as_mut() {
             local.muted = muted;
@@ -822,11 +875,20 @@ impl Room {
             .publisher
             .add_track(track.clone() as Arc<dyn TrackLocal + Send + Sync>)
             .await?;
-        // RTCP must be read or the interceptors stall.
+        // RTCP must be read or the interceptors stall. Among it are the
+        // SFU's keyframe requests: a new subscriber's PLI, forwarded to us,
+        // and our encoder answering it is what keeps their tile from staying
+        // grey until the next scheduled keyframe.
         let drain = sender.clone();
+        let keyframe = self.keyframe_requests(track);
         tokio::spawn(async move {
-            let mut buf = vec![0u8; 1500];
-            while drain.read(&mut buf).await.is_ok() {}
+            while let Ok((packets, _)) = drain.read_rtcp().await {
+                if packets.iter().any(|p| {
+                    p.as_any().is::<PictureLossIndication>() || p.as_any().is::<FullIntraRequest>()
+                }) {
+                    keyframe.notify_one();
+                }
+            }
         });
         Ok(sender)
     }
@@ -1361,6 +1423,18 @@ pub async fn write_audio_sample(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dtmf_packets_carry_the_rfc4733_code() {
+        let code = |d| match dtmf_packet(d).and_then(|p| p.value) {
+            Some(data_packet::Value::SipDtmf(t)) => Some((t.code, t.digit)),
+            _ => None,
+        };
+        assert_eq!(code('5'), Some((5, "5".into())));
+        assert_eq!(code('*'), Some((10, "*".into())));
+        assert_eq!(code('#'), Some((11, "#".into())));
+        assert_eq!(code('x'), None);
+    }
 
     #[test]
     fn only_a_plain_disconnect_leave_is_final() {
