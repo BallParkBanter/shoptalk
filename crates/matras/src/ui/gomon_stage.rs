@@ -553,6 +553,11 @@ impl CallStage {
         self.grid.remove_all();
 
         if !spotlit {
+            // As many columns as a square-ish grid needs, no more: otherwise
+            // two people on a wide window take two of four columns and leave
+            // the right half empty.
+            self.grid
+                .set_max_children_per_line(grid_columns(view.tiles.len()));
             for t in &view.tiles {
                 let tile = self.tile(t, avatars, 320, 180);
                 self.grid.append(&tile);
@@ -703,6 +708,16 @@ impl CallStage {
 
 use gtk::glib;
 
+/// Columns for a grid of `n` tiles: 1, 2×2, 3×3, then 4 wide.
+fn grid_columns(n: usize) -> u32 {
+    match n {
+        0 | 1 => 1,
+        2..=4 => 2,
+        5..=9 => 3,
+        _ => 4,
+    }
+}
+
 /// Who is in the spotlight: a pin, else a screen (someone else's first),
 /// else whoever is talking, else anyone but us.
 fn spotlight_index(tiles: &[Tile], pinned: Option<&str>) -> usize {
@@ -747,5 +762,13 @@ mod tests {
         assert_eq!(spotlight_index(&tiles[..4], None), 1);
         assert_eq!(spotlight_index(&tiles[2..4], None), 1);
         assert_eq!(spotlight_index(&tiles[..1], None), 0);
+    }
+
+    #[test]
+    fn grid_fills_the_width_it_uses() {
+        assert_eq!(
+            [1, 2, 3, 4, 5, 9, 10].map(grid_columns),
+            [1, 2, 2, 2, 3, 3, 4]
+        );
     }
 }
