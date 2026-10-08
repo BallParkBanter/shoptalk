@@ -521,7 +521,11 @@ impl CallStage {
 
     fn redraw_now(self: &Rc<Self>) {
         self.drawn.set(None);
-        if let Some(avatars) = self.avatars.borrow().clone() {
+        // Bound first: an `if let` keeps the borrow guard to the end of the
+        // block, and redraw() replaces `avatars` — a tile click panicked
+        // with "already borrowed".
+        let avatars = self.avatars.borrow().clone();
+        if let Some(avatars) = avatars {
             self.redraw(&avatars);
         }
     }
@@ -530,7 +534,9 @@ impl CallStage {
         self.avatars.replace(Some(avatars.clone()));
         let view = self.view.borrow().clone();
         // A pinned tile that left unpins itself.
-        if let Some(key) = self.pinned.borrow().clone() {
+        // Same guard rule as in redraw_now().
+        let pinned = self.pinned.borrow().clone();
+        if let Some(key) = pinned {
             if !view.tiles.iter().any(|t| t.key == key) {
                 self.pinned.replace(None);
             }
