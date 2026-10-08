@@ -709,16 +709,21 @@ impl CallStage {
             let stage = Rc::downgrade(self);
             let key = t.key.clone();
             move |_, _, _, _| {
-                let Some(stage) = stage.upgrade() else { return };
-                let pinned = stage.pinned.borrow().clone();
-                stage
-                    .pinned
-                    .replace((pinned.as_deref() != Some(key.as_str())).then(|| key.clone()));
-                stage.redraw_now();
+                if let Some(stage) = stage.upgrade() {
+                    stage.toggle_pin(&key);
+                }
             }
         });
         frame.add_controller(click);
         frame.upcast()
+    }
+
+    /// What a click on a tile does: pin it to the spotlight, or unpin it.
+    fn toggle_pin(self: &Rc<Self>, key: &str) {
+        let pinned = self.pinned.borrow().clone();
+        self.pinned
+            .replace((pinned.as_deref() != Some(key)).then(|| key.to_string()));
+        self.redraw_now();
     }
 }
 
@@ -778,6 +783,40 @@ mod tests {
         assert_eq!(spotlight_index(&tiles[..4], None), 1);
         assert_eq!(spotlight_index(&tiles[2..4], None), 1);
         assert_eq!(spotlight_index(&tiles[..1], None), 0);
+    }
+
+    /// A tile click on a drawn stage: pins, redraws, unpins. It panicked
+    /// with "already borrowed" when a guard outlived its statement. Needs a
+    /// display (headless mutter will do); without one it says so and passes.
+    #[test]
+    fn clicking_a_tile_pins_and_unpins_it() {
+        if gtk::init().is_err() {
+            eprintln!("no display: tile click test skipped");
+            return;
+        }
+        let _ = adw::init();
+        let stage = CallStage::new(|_| {});
+        let client = mattermost_api::Client::new("https://demo.invalid").unwrap();
+        let avatars = Avatars::new(client);
+        let view = StageView {
+            tiles: vec![
+                tile("local:camera", true, false, false),
+                tile("a:camera", false, false, true),
+                tile("b:camera", false, false, false),
+            ],
+            ..Default::default()
+        };
+        stage.update(view, &avatars);
+        assert!(!stage.spotlit(), "three cameras, no screen: a grid");
+
+        stage.toggle_pin("b:camera");
+        assert_eq!(stage.pinned.borrow().as_deref(), Some("b:camera"));
+        assert!(stage.spotlit());
+        assert!(stage.spotlight.first_child().is_some());
+
+        stage.toggle_pin("b:camera");
+        assert_eq!(stage.pinned.borrow().as_deref(), None);
+        assert!(!stage.spotlit());
     }
 
     #[test]

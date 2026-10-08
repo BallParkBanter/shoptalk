@@ -960,13 +960,13 @@ impl Ui {
                     if known {
                         return;
                     }
+                    // A new track for the same tile: the old picture goes —
+                    // outside the state borrow, since taking a widget out of
+                    // the window is not something to do while holding it.
+                    self.video_views.borrow_mut().remove(&key);
                     if let Some(call) = self.state.borrow_mut().call.as_mut() {
                         call.remote_video
                             .insert(video_key(&identity, screen), (track_sid, track));
-                        // A new track for the same tile: the old picture goes.
-                        self.video_views
-                            .borrow_mut()
-                            .remove(&video_key(&identity, screen));
                         // The track itself says it is being sent, whatever
                         // participant update is still on its way.
                         let peer = call.peer_mut(&identity);
@@ -1241,7 +1241,10 @@ impl Ui {
         channel_id: String,
         inviter: String,
     ) {
-        if let Some(old) = self.incoming.borrow_mut().take() {
+        // Bound first: closing a dialog can answer it, and the answer takes
+        // `incoming` again.
+        let old = self.incoming.borrow_mut().take();
+        if let Some(old) = old {
             old.dialog.force_close();
         }
         let inviter = if inviter.is_empty() {
