@@ -10,6 +10,7 @@ use adw::prelude::*;
 use gtk::glib;
 use mattermost_api::models::{Millis, Post};
 
+use super::adaptive_menu;
 use crate::avatars::Avatars;
 use crate::state::SharedState;
 use crate::ui::message::{self, MessageActions, RowOptions};
@@ -18,7 +19,7 @@ pub(super) const COMPOSER_MIN_CONTENT_HEIGHT: i32 = 28;
 const COMPOSER_SINGLE_LINE_HEIGHT: i32 = COMPOSER_MIN_CONTENT_HEIGHT;
 pub(super) const COMPOSER_MAX_CONTENT_HEIGHT: i32 = 108;
 const COMPOSER_OPTIONS_BUTTON_WIDTH: i32 = 36;
-const COMPOSER_SEND_ICON: &str = "mail-send-symbolic";
+pub(super) const COMPOSER_SEND_ICON: &str = "paper-plane-symbolic";
 
 pub(super) fn scroll_trace_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -98,6 +99,8 @@ pub struct ChatView {
     /// "Editing message" above the text, inside the input card.
     edit_preview: gtk::Box,
     edit_text: gtk::Label,
+    /// The hint in the empty field, which names the channel.
+    placeholder: gtk::Label,
     /// What was in the composer when an edit began; it comes back after.
     draft_before_edit: Rc<RefCell<Option<String>>>,
     /// Watches the composer's height for [`pad_under`].
@@ -448,8 +451,9 @@ impl ChatView {
         message_list.set_vexpand(true);
         message_list.set_hexpand(true);
         message_list.set_show_separators(false);
-        message_list.set_margin_top(12);
-        message_list.set_margin_bottom(12);
+        // No vertical margin: a margin shrinks the list inside the scroller
+        // and it clips rows there, short of the window's bottom edge. The
+        // gaps are padding (style.css and `pad_under`), which rows scroll in.
         message_list.set_margin_start(12);
         message_list.set_margin_end(12);
 
@@ -634,8 +638,9 @@ impl ChatView {
         entry.add_css_class("message-input");
 
         // The frame only caps the height; the card around it draws the field.
-        let entry_frame = build_composer_frame(&entry);
+        let (entry_frame, composer_hint) = build_composer_frame(&entry);
         entry_frame.add_css_class("composer-input");
+        let emoji = composer_emoji_button(&entry, &render_context);
 
         let send = gtk::Button::builder()
             .icon_name(COMPOSER_SEND_ICON)
@@ -645,14 +650,6 @@ impl ChatView {
         send.add_css_class("suggested-action");
         send.add_css_class("circular");
 
-        let priority_menu = gtk::gio::Menu::new();
-        for (label, value) in [
-            ("Standard", "standard"),
-            ("Important", "important"),
-            ("Urgent", "urgent"),
-        ] {
-            priority_menu.append(Some(label), Some(&format!("composer.priority::{value}")));
-        }
         let priority_action = gtk::gio::SimpleAction::new_stateful(
             "priority",
             Some(&String::static_variant_type()),
@@ -686,8 +683,7 @@ impl ChatView {
         schedule_action.connect_activate(move |_, _| on_schedule());
         composer_actions.add_action(&schedule_action);
 
-        let options_menu = composer_options_menu(&priority_menu);
-        let options = composer_options_button(&options_menu);
+        let options = composer_options_button(composer_options_menu());
         // A priority you set and cannot see is one you send by accident, so the
         // button that hides it takes its colour while it is not standard.
         priority_action.connect_state_notify({
@@ -746,7 +742,10 @@ impl ChatView {
         input_card.add_css_class("card");
         input_card.add_css_class("chat-container");
         input_card.append(&edit_preview);
-        input_card.append(&entry_frame);
+        let field = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        field.append(&entry_frame);
+        field.append(&emoji);
+        input_card.append(&field);
 
         composer.append(&options);
         composer.append(&input_card);
@@ -769,8 +768,7 @@ impl ChatView {
             let attachments = attachments.clone();
             move || {
                 let buffer = entry.buffer();
-                let (start, end) = buffer.bounds();
-                let text = buffer.text(&start, &end, false).trim().to_string();
+                let text = composer_buffer_text(&buffer).trim().to_string();
                 // A pasted picture with nothing to say about it is a message:
                 // the chips — uploaded or still on their way — are what
                 // decide, not the text.
@@ -862,9 +860,31 @@ impl ChatView {
         keys.connect_key_pressed({
             let complete = complete.clone();
             let submit = submit.clone();
-            move |_, key, _, modifier| {
+            let render_context = render_context.clone();
+            move |controller, key, _, modifier| {
                 if complete.handle_key(key) {
                     return glib::Propagation::Stop;
+                }
+                // Up in an empty field edits your last message here, as in
+                // Mattermost and Telegram.
+                let empty = controller
+                    .widget()
+                    .and_downcast::<gtk::TextView>()
+                    .is_some_and(|e| e.buffer().char_count() == 0);
+                if matches!(key, gtk::gdk::Key::Up | gtk::gdk::Key::KP_Up)
+                    && empty
+                    && modifier.is_empty()
+                {
+                    if let Some(context) = render_context.borrow().clone() {
+                        let mine = last_own_post(&context.state);
+                        if let Some(post_id) = mine {
+                            (context.actions.post_action)(
+                                post_id,
+                                super::message::PostAction::Edit,
+                            );
+                            return glib::Propagation::Stop;
+                        }
+                    }
                 }
                 let enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
                 if enter && !modifier.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
@@ -878,6 +898,7 @@ impl ChatView {
         entry.add_controller(keys);
 
         let restoring = Rc::new(RefCell::new(false));
+        picture_emoji_while_typing(&entry, &render_context);
         entry.buffer().connect_changed({
             let restoring = restoring.clone();
             let entry_frame = entry_frame.clone();
@@ -1026,6 +1047,7 @@ impl ChatView {
             attachments,
             edit_preview,
             edit_text,
+            placeholder: composer_hint,
             draft_before_edit,
             _bottom_size: bottom_size,
             editing,
@@ -1261,10 +1283,7 @@ impl ChatView {
 
     /// What is in the composer right now.
     pub fn composer_text(&self) -> String {
-        let buffer = self.entry.buffer();
-        buffer
-            .text(&buffer.start_iter(), &buffer.end_iter(), false)
-            .to_string()
+        composer_buffer_text(&self.entry.buffer())
     }
 
     /// Puts a draft back. Setting the buffer fires `changed`, which would
@@ -1286,6 +1305,21 @@ impl ChatView {
     pub fn demo_scroll_up(&self, px: f64) {
         if let Some(adj) = self.message_list.vadjustment() {
             adj.set_value((adj.value() - px).max(0.0));
+        }
+    }
+
+    /// Demo: opens the composer's options menu, as a click on it does.
+    pub fn demo_open_options(&self) {
+        let options = self
+            .entry
+            .ancestor(gtk::Box::static_type())
+            .into_iter()
+            .flat_map(|w| std::iter::successors(Some(w), |w| w.parent()))
+            .find(|w| w.has_css_class("composer-row"))
+            .and_then(|row| row.first_child())
+            .and_then(|w| w.downcast::<gtk::ToggleButton>().ok());
+        if let Some(options) = options {
+            options.set_active(true);
         }
     }
 
@@ -1935,7 +1969,9 @@ impl ChatView {
         }
         self.stack
             .set_visible_child_name(if waiting { "loading" } else { "conversation" });
-        self.title.set_text(&st.channel_title(&channel));
+        let title = st.channel_title(&channel);
+        self.placeholder.set_label(&format!("Write to {title}"));
+        self.title.set_text(&title);
         let header_line = channel.header.lines().next().unwrap_or("").to_string();
         self.subtitle.set_text(&header_line);
         self.subtitle.set_visible(!header_line.is_empty());
@@ -2087,7 +2123,10 @@ pub(super) fn splice_window(old: &[u64], new: &[u64]) -> (usize, usize, usize) {
 /// it never moves the list upwards, so a re-measure that shrinks the estimate
 /// cannot jump anyone into history.
 pub(super) fn scroll_list_to_newest(list: &gtk::ListView, items: u32, reason: &str) {
-    let position = items.saturating_sub(1);
+    // An empty list has nothing to scroll to, and GTK warns if asked.
+    let Some(position) = items.checked_sub(1) else {
+        return;
+    };
     if scroll_trace_enabled() {
         tracing::warn!(
             target: "matras::scroll",
@@ -2140,7 +2179,9 @@ pub(super) fn start_spinner_later(
 /// The frame draws the field; the scroller inside is what caps it. Without one
 /// a TextView's minimum height is all of its text, so a pasted log pushed the
 /// message list out of the window — `height_request` only sets a floor.
-pub(super) fn build_composer_frame(entry: &gtk::TextView) -> gtk::Frame {
+/// The field, with a dim hint over it while it is empty (a text view has no
+/// placeholder of its own). The hint's text is the caller's to change.
+pub(super) fn build_composer_frame(entry: &gtk::TextView) -> (gtk::Frame, gtk::Label) {
     let scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
@@ -2162,15 +2203,227 @@ pub(super) fn build_composer_frame(entry: &gtk::TextView) -> gtk::Frame {
             });
         }
     });
-    gtk::Frame::builder().hexpand(true).child(&scroller).build()
+    let hint = gtk::Label::builder()
+        .xalign(0.0)
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::Start)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .margin_start(entry.left_margin())
+        .margin_end(entry.right_margin())
+        .margin_top(entry.top_margin())
+        .can_target(false)
+        .build();
+    hint.add_css_class("dim-label");
+    hint.add_css_class("composer-placeholder");
+    let empty = |b: &gtk::TextBuffer| b.char_count() == 0;
+    hint.set_visible(empty(&entry.buffer()));
+    entry.buffer().connect_changed({
+        let hint = hint.clone();
+        move |b| hint.set_visible(empty(b))
+    });
+    let overlay = gtk::Overlay::builder().child(&scroller).build();
+    overlay.add_overlay(&hint);
+    let frame = gtk::Frame::builder().hexpand(true).child(&overlay).build();
+    (frame, hint)
 }
+
+/// A button that opens the emoji table and types the pick into `entry`. A
+/// pointer resting on it opens it, as in Telegram and Mattermost; a tap or
+/// click does too.
+pub(super) fn composer_emoji_button(
+    entry: &gtk::TextView,
+    context: &Rc<RefCell<Option<RenderContext>>>,
+) -> gtk::MenuButton {
+    let button = gtk::MenuButton::builder()
+        .icon_name("face-smile-symbolic")
+        .tooltip_text("Emoji")
+        .valign(gtk::Align::End)
+        .build();
+    button.add_css_class("flat");
+    button.add_css_class("circular");
+    button.add_css_class("composer-emoji");
+    button.set_create_popup_func({
+        let entry = entry.downgrade();
+        let context = context.clone();
+        move |button| {
+            if button.popover().is_some() {
+                return;
+            }
+            // Not signed in yet: nothing to pick from.
+            let Some(context) = context.borrow().clone() else {
+                return;
+            };
+            let entry = entry.clone();
+            let picker =
+                super::message::emoji_picker(&context.state, &context.avatars, move |name| {
+                    if let Some(entry) = entry.upgrade() {
+                        entry.buffer().insert_at_cursor(&crate::emoji::label(&name));
+                        entry.grab_focus();
+                    }
+                });
+            button.set_popover(Some(&picker));
+        }
+    });
+    // Opens after a short rest, so a pointer only passing over on its way to
+    // Send does not throw a table over the feed.
+    let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    let hover = gtk::EventControllerMotion::new();
+    hover.connect_enter({
+        let pending = pending.clone();
+        let button = button.downgrade();
+        move |_, _, _| {
+            let button = button.clone();
+            let id = glib::timeout_add_local_once(std::time::Duration::from_millis(250), {
+                let pending = pending.clone();
+                move || {
+                    pending.borrow_mut().take();
+                    if let Some(button) = button.upgrade() {
+                        if !button.is_active() {
+                            button.popup();
+                        }
+                    }
+                }
+            });
+            if let Some(old) = pending.borrow_mut().replace(id) {
+                old.remove();
+            }
+        }
+    });
+    hover.connect_leave(move |_| {
+        if let Some(id) = pending.borrow_mut().take() {
+            id.remove();
+        }
+    });
+    button.add_controller(hover);
+    button
+}
+
+/// Your newest editable message in the open channel, for Up to edit.
+pub(super) fn last_own_post(state: &SharedState) -> Option<String> {
+    let st = state.borrow();
+    st.current_channel
+        .as_ref()
+        .and_then(|id| st.feeds.get(id))
+        .and_then(|feed| {
+            feed.posts
+                .iter()
+                .rev()
+                .find(|p| p.user_id == st.me.id && !p.is_system())
+        })
+        .map(|p| p.id.clone())
+}
+
+/// A custom emoji's size in the composer, about a line of its text.
+const COMPOSER_EMOJI_SIZE: i32 = 20;
+
+/// Where a pictured custom emoji in the composer keeps its name.
+const EMOJI_NAME: &str = "matras-emoji-name";
+
+/// The composer's text, with each custom emoji drawn as a picture written
+/// back as the `:name:` the server expects.
+pub(super) fn composer_buffer_text(buffer: &gtk::TextBuffer) -> String {
+    let mut out = String::new();
+    let mut at = buffer.start_iter();
+    while !at.is_end() {
+        match at.child_anchor() {
+            // SAFETY: only `picture_custom_emoji` sets this key, always to a String.
+            Some(anchor) => {
+                if let Some(name) = unsafe { anchor.data::<String>(EMOJI_NAME) } {
+                    out.push(':');
+                    out.push_str(unsafe { name.as_ref() });
+                    out.push(':');
+                }
+            }
+            None => out.push(at.char()),
+        }
+        at.forward_char();
+    }
+    out
+}
+
+/// Turns every `:name:` of a custom emoji whose picture is at hand into that
+/// picture, as the message will show it once sent.
+pub(super) fn picture_custom_emoji(entry: &gtk::TextView, avatars: &Avatars) {
+    let buffer = entry.buffer();
+    // A slice keeps one character per picture, so offsets match the buffer.
+    let text: Vec<char> = buffer
+        .slice(&buffer.start_iter(), &buffer.end_iter(), true)
+        .chars()
+        .collect();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        let close = (text[i] == ':')
+            .then(|| text[i + 1..].iter().position(|c| *c == ':'))
+            .flatten();
+        if let Some(len) = close.filter(|len| *len > 0) {
+            let name: String = text[i + 1..i + 1 + len].iter().collect();
+            let plausible = name
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_-+".contains(c));
+            if plausible && crate::emoji::resolve(&name) == crate::emoji::Rendered::Custom {
+                if let Some(texture) = avatars.custom_emoji(&name) {
+                    found.push((i, len + 2, name, texture));
+                    i += len + 2;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    for (start, len, name, texture) in found.into_iter().rev() {
+        let mut from = buffer.iter_at_offset(start as i32);
+        let mut to = buffer.iter_at_offset((start + len) as i32);
+        buffer.delete(&mut from, &mut to);
+        // A widget, not the texture itself: a paintable is drawn at its own
+        // size, and uploads run to 128px.
+        let anchor = buffer.create_child_anchor(&mut from);
+        let image = gtk::Image::from_paintable(Some(&texture));
+        image.set_pixel_size(COMPOSER_EMOJI_SIZE);
+        image.set_tooltip_text(Some(&format!(":{name}:")));
+        // SAFETY: read back only by `composer_buffer_text`, as a String.
+        unsafe { anchor.set_data(EMOJI_NAME, name) };
+        entry.add_child_at_anchor(&image, &anchor);
+    }
+}
+
+/// Keeps `entry` drawing custom emoji as pictures as text arrives, typed,
+/// picked or restored. After the change rather than inside it: a buffer must
+/// not be edited from its own `changed`.
+pub(super) fn picture_emoji_while_typing(
+    entry: &gtk::TextView,
+    context: &Rc<RefCell<Option<RenderContext>>>,
+) {
+    let queued = Rc::new(Cell::new(false));
+    let view = entry.downgrade();
+    entry.buffer().connect_changed({
+        let context = context.clone();
+        move |_| {
+            if queued.replace(true) {
+                return;
+            }
+            let view = view.clone();
+            let context = context.clone();
+            let queued = queued.clone();
+            glib::idle_add_local_once(move || {
+                queued.set(false);
+                if let (Some(view), Some(context)) = (view.upgrade(), context.borrow().as_ref()) {
+                    picture_custom_emoji(&view, &context.avatars);
+                }
+            });
+        }
+    });
+}
+
+/// Room left under the newest message once it has scrolled clear.
+const FEED_END_GAP: i32 = 12;
 
 /// Pads the feed by the height of what floats over its end, and lifts the
 /// card's shadow once the reader scrolls away from the newest message.
 ///
 /// Padding, not a margin: the list keeps the whole viewport, so rows scroll on
 /// under the composer, yet the last one can still be brought clear of it.
-fn pad_under(
+pub(super) fn pad_under(
     bottom: &gtk::Box,
     list: &gtk::ListView,
     scroller: &gtk::ScrolledWindow,
@@ -2203,7 +2456,10 @@ fn pad_under(
             if height.replace(h) == h {
                 return;
             }
-            provider.load_from_string(&format!(".{class} {{ padding-bottom: {h}px; }}"));
+            provider.load_from_string(&format!(
+                ".{class} {{ padding-bottom: {}px; }}",
+                h + FEED_END_GAP
+            ));
             if *pinned.borrow() {
                 let items = list.model().map(|m| m.n_items()).unwrap_or(0);
                 scroll_list_to_newest(&list, items, "composer-resized");
@@ -2255,24 +2511,60 @@ fn is_paste(
             .is_some_and(|(k, ..)| is_v(k))
 }
 
-fn composer_options_menu(priority_menu: &gtk::gio::Menu) -> gtk::gio::Menu {
-    let menu = gtk::gio::Menu::new();
-    menu.append(Some("Attach File…"), Some("composer.attach"));
-    menu.append(Some("Send Later…"), Some("composer.schedule"));
-    menu.append_submenu(Some("Message Priority"), priority_menu);
-    menu
+/// The composer's options, as Shiza lays a menu out: icons beside the
+/// labels, the priority one level down with a check on the current one.
+fn composer_options_menu() -> adaptive_menu::Menu {
+    use adaptive_menu::{Item, Menu, Section};
+    let priority = Menu {
+        sections: vec![Section {
+            label: None,
+            items: [
+                ("Standard", "standard"),
+                ("Important", "important"),
+                ("Urgent", "urgent"),
+            ]
+            .into_iter()
+            .map(|(label, value)| Item::radio(label, "composer.priority", value.to_variant()))
+            .collect(),
+        }],
+    };
+    Menu {
+        sections: vec![
+            Section {
+                label: None,
+                items: vec![
+                    Item::action(
+                        "Attach File…",
+                        "mail-attachment-symbolic",
+                        "composer.attach",
+                    ),
+                    Item::action("Send Later…", "alarm-symbolic", "composer.schedule"),
+                ],
+            },
+            Section {
+                label: None,
+                items: vec![Item::submenu(
+                    "Message Priority",
+                    "emblem-important-symbolic",
+                    priority,
+                )],
+            },
+        ],
+    }
 }
 
-fn composer_options_button(menu: &gtk::gio::Menu) -> gtk::MenuButton {
-    let button = gtk::MenuButton::builder()
-        .icon_name("view-grid-symbolic")
-        .tooltip_text("More Message Options")
-        .menu_model(menu)
-        .valign(gtk::Align::End)
-        .width_request(COMPOSER_OPTIONS_BUTTON_WIDTH)
-        .build();
+fn composer_options_button(menu: adaptive_menu::Menu) -> gtk::ToggleButton {
+    let (button, _) = adaptive_menu::menu_button(
+        "view-grid-symbolic",
+        "More Message Options",
+        menu,
+        "Message Options",
+    );
+    button.set_valign(gtk::Align::End);
+    button.set_width_request(COMPOSER_OPTIONS_BUTTON_WIDTH);
     button.add_css_class("flat");
     button.add_css_class("circular");
+    button.add_css_class("composer-options");
     button
 }
 
@@ -2569,6 +2861,53 @@ mod tests {
         })
     }
 
+    /// A custom emoji in the field is a picture, and goes out as `:name:`.
+    #[test]
+    fn composer_pictures_custom_emoji_and_sends_its_name() {
+        let ran = crate::gtk_test::run(|| {
+            let buffer = gtk::TextBuffer::new(None);
+            buffer.set_text("hi :van-gogh: there :smile:");
+            let mut at = buffer.iter_at_offset(3);
+            let mut end = buffer.iter_at_offset(13);
+            buffer.delete(&mut at, &mut end);
+            let anchor = buffer.create_child_anchor(&mut at);
+            unsafe { anchor.set_data(EMOJI_NAME, "van-gogh".to_string()) };
+            assert_eq!(
+                buffer.char_count(),
+                "hi X there :smile:".chars().count() as i32
+            );
+            assert_eq!(composer_buffer_text(&buffer), "hi :van-gogh: there :smile:");
+        });
+        if !ran {
+            eprintln!("skipping: no display");
+        }
+    }
+
+    #[test]
+    fn composer_options_carry_icons_and_a_priority_submenu() {
+        let menu = composer_options_menu();
+        let items: Vec<_> = menu.sections.iter().flat_map(|s| &s.items).collect();
+        let icons: Vec<_> = items.iter().map(|i| i.icon.as_deref()).collect();
+        assert_eq!(
+            icons,
+            [
+                Some("mail-attachment-symbolic"),
+                Some("alarm-symbolic"),
+                Some("emblem-important-symbolic"),
+            ]
+        );
+        let levels: Vec<_> = items[2]
+            .submenu
+            .as_ref()
+            .expect("priority submenu")
+            .sections
+            .iter()
+            .flat_map(|s| &s.items)
+            .map(|i| i.label.as_str())
+            .collect();
+        assert_eq!(levels, ["Standard", "Important", "Urgent"]);
+    }
+
     /// Edit shows as a quote in the composer card; its close button and a
     /// finished edit both put back the draft that was there before.
     #[test]
@@ -2581,6 +2920,14 @@ mod tests {
                 chat.edit_preview.ancestor(gtk::Overlay::static_type()),
                 scroller.parent(),
                 "the composer is an overlay on the feed"
+            );
+            assert_eq!(
+                (
+                    chat.message_list.margin_top(),
+                    chat.message_list.margin_bottom()
+                ),
+                (0, 0),
+                "a margin would clip the feed short of the window's bottom"
             );
 
             chat.set_composer_text("half a thought");
@@ -2618,31 +2965,26 @@ mod tests {
         assert_eq!(composer_content_height(1), 28);
         assert_eq!(composer_content_height(2), 48);
         assert_eq!(composer_content_height(99), 108);
-        assert_eq!(COMPOSER_SEND_ICON, "mail-send-symbolic");
+        assert_eq!(COMPOSER_SEND_ICON, "paper-plane-symbolic");
     }
 
     #[test]
     fn compact_composer_menu_keeps_the_secondary_actions_available() {
-        let priorities = gtk::gio::Menu::new();
-        for label in ["Standard", "Important", "Urgent"] {
-            priorities.append(Some(label), None);
-        }
-        let menu = composer_options_menu(&priorities);
-        let model: &gtk::gio::MenuModel = menu.upcast_ref();
-
         const { assert!(COMPOSER_OPTIONS_BUTTON_WIDTH <= 40) };
-        assert_eq!(model.n_items(), 3);
+        let menu = composer_options_menu();
+        let actions: Vec<_> = menu
+            .sections
+            .iter()
+            .flat_map(|s| &s.items)
+            .map(|i| (i.label.as_str(), i.action.as_deref()))
+            .collect();
         assert_eq!(
-            model.item_attribute_value(0, "label", None).unwrap().str(),
-            Some("Attach File…")
-        );
-        assert_eq!(
-            model.item_attribute_value(1, "label", None).unwrap().str(),
-            Some("Send Later…")
-        );
-        assert_eq!(
-            model.item_attribute_value(2, "label", None).unwrap().str(),
-            Some("Message Priority")
+            actions,
+            [
+                ("Attach File…", Some("composer.attach")),
+                ("Send Later…", Some("composer.schedule")),
+                ("Message Priority", None),
+            ]
         );
     }
 }

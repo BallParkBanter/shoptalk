@@ -110,8 +110,73 @@ pub const QUICK_REACTIONS: &[&str] = &[
     "white_check_mark",
 ];
 
+/// The preference every Mattermost client keeps recently used emoji in:
+/// category `recent_emojis`, named by the user id, valued
+/// `[{"name":"fire","usageCount":3}, …]`.
+pub const RECENT_CATEGORY: &str = "recent_emojis";
+/// How many the webapp keeps (`Constants.MAXIMUM_RECENT_EMOJI`).
+const RECENT_MAX: usize = 27;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Recent {
+    name: String,
+    #[serde(rename = "usageCount", default)]
+    usage_count: u32,
+}
+
+fn parse_recent(value: Option<&str>) -> Vec<Recent> {
+    value
+        .and_then(|v| serde_json::from_str(v).ok())
+        .unwrap_or_default()
+}
+
+/// Recently used emoji, most used first; among equals, the latest first.
+pub fn recent_names(value: Option<&str>) -> Vec<String> {
+    let mut recent = parse_recent(value);
+    recent.reverse();
+    recent.sort_by_key(|r| std::cmp::Reverse(r.usage_count));
+    recent.into_iter().map(|r| r.name).collect()
+}
+
+/// The preference value after one more use of `name`, as the webapp writes
+/// it: counted up and moved last, sorted by use, the least used dropped.
+pub fn record_recent(value: Option<&str>, name: &str) -> String {
+    let mut recent = parse_recent(value);
+    let count = match recent.iter().position(|r| r.name == name) {
+        Some(i) => recent.remove(i).usage_count + 1,
+        None => 1,
+    };
+    recent.push(Recent {
+        name: name.to_string(),
+        usage_count: count,
+    });
+    recent.sort_by_key(|r| r.usage_count);
+    while recent.len() > RECENT_MAX {
+        recent.remove(0);
+    }
+    serde_json::to_string(&recent).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recent_emoji_count_up_and_lead_by_use() {
+        let v = record_recent(None, "fire");
+        let v = record_recent(Some(&v), "smile");
+        let v = record_recent(Some(&v), "fire");
+        assert_eq!(recent_names(Some(&v)), ["fire", "smile"]);
+        let v = record_recent(Some(&v), "eyes");
+        assert_eq!(recent_names(Some(&v)), ["fire", "eyes", "smile"]);
+        let mut v = v;
+        for i in 0..40 {
+            v = record_recent(Some(&v), &format!("e{i}"));
+        }
+        let names = recent_names(Some(&v));
+        assert_eq!(names.len(), RECENT_MAX);
+        assert_eq!(names[0], "fire", "the most used survives");
+        assert!(recent_names(Some("not json")).is_empty());
+    }
+
     use super::*;
 
     #[test]

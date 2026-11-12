@@ -76,6 +76,8 @@ pub struct RightPanel {
     /// does not drag them to the end of it.
     pinned_to_bottom: Rc<RefCell<bool>>,
     thread_entry: gtk::TextView,
+    /// Watches the composer's height for [`chat::pad_under`].
+    _bottom_size: gtk::WidgetPaintable,
     follow: gtk::ToggleButton,
     /// Set while the toggle is being synced from state, so it does not report
     /// that as a click.
@@ -201,8 +203,8 @@ impl RightPanel {
         thread_list.set_vexpand(true);
         thread_list.set_hexpand(true);
         thread_list.set_show_separators(false);
-        thread_list.set_margin_top(12);
-        thread_list.set_margin_bottom(12);
+        // Vertical gaps are padding, as in the channel feed: a margin would
+        // clip rows short of the panel's bottom, under the composer.
         thread_list.set_margin_start(12);
         thread_list.set_margin_end(12);
 
@@ -230,17 +232,31 @@ impl RightPanel {
             .accepts_tab(false)
             .hexpand(true)
             .height_request(THREAD_COMPOSER_SINGLE_LINE_HEIGHT)
-            .top_margin(4)
-            .bottom_margin(4)
-            .left_margin(8)
-            .right_margin(8)
+            .top_margin(6)
+            .bottom_margin(6)
+            .left_margin(12)
+            .right_margin(12)
             .build();
         thread_entry.update_property(&[gtk::accessible::Property::Label("Reply")]);
-        let entry_frame = chat::build_composer_frame(&thread_entry);
-        entry_frame.add_css_class("thread-composer-entry");
+        thread_entry.add_css_class("message-input");
+        // Laid out as the channel's composer: a raised card for the text and
+        // a round send button apart from it, floating over the thread's end.
+        let (entry_frame, placeholder) = chat::build_composer_frame(&thread_entry);
+        entry_frame.add_css_class("composer-input");
+        placeholder.set_label("Reply…");
+        let field = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        field.append(&entry_frame);
+        field.append(&chat::composer_emoji_button(&thread_entry, &thread_context));
+        let input_card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .build();
+        input_card.add_css_class("card");
+        input_card.add_css_class("chat-container");
+        input_card.append(&field);
 
         let send = gtk::Button::builder()
-            .icon_name("document-send-symbolic")
+            .icon_name(chat::COMPOSER_SEND_ICON)
             .tooltip_text("Reply  (Enter)")
             .valign(gtk::Align::End)
             .build();
@@ -249,13 +265,9 @@ impl RightPanel {
 
         let composer = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
-            .margin_top(6)
-            .margin_bottom(12)
-            .margin_start(12)
-            .margin_end(12)
             .build();
-        composer.append(&entry_frame);
+        composer.add_css_class("composer-row");
+        composer.append(&input_card);
         composer.append(&send);
 
         let on_reply = Rc::new(on_reply);
@@ -264,8 +276,7 @@ impl RightPanel {
             let on_reply = on_reply.clone();
             move || {
                 let buffer = entry.buffer();
-                let (start, end) = buffer.bounds();
-                let text = buffer.text(&start, &end, false).trim().to_string();
+                let text = chat::composer_buffer_text(&buffer).trim().to_string();
                 if text.is_empty() {
                     return;
                 }
@@ -293,6 +304,7 @@ impl RightPanel {
         thread_entry.add_controller(keys);
 
         let restoring = Rc::new(RefCell::new(false));
+        chat::picture_emoji_while_typing(&thread_entry, &thread_context);
         thread_entry.buffer().connect_changed({
             let restoring = restoring.clone();
             let on_draft = Rc::new(on_draft);
@@ -306,11 +318,17 @@ impl RightPanel {
             }
         });
 
-        let thread_page = gtk::Box::builder()
+        let bottom = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
+            .valign(gtk::Align::End)
             .build();
-        thread_page.append(&thread_scroller);
-        thread_page.append(&composer);
+        bottom.add_css_class("chat-input-backdrop");
+        bottom.append(&composer);
+        let thread_page = gtk::Overlay::new();
+        thread_page.set_child(Some(&thread_scroller));
+        thread_page.add_overlay(&bottom);
+        let bottom_size =
+            chat::pad_under(&bottom, &thread_list, &thread_scroller, &pinned_to_bottom);
 
         // ---- inbox page
         let mentions_list = list_box();
@@ -367,6 +385,7 @@ impl RightPanel {
             showing_thread: RefCell::new(None),
             pinned_to_bottom,
             thread_entry,
+            _bottom_size: bottom_size,
             follow,
             updating_follow,
             restoring,
@@ -455,10 +474,7 @@ impl RightPanel {
 
     /// What is in the thread's reply box.
     pub fn composer_text(&self) -> String {
-        let buffer = self.thread_entry.buffer();
-        buffer
-            .text(&buffer.start_iter(), &buffer.end_iter(), false)
-            .to_string()
+        chat::composer_buffer_text(&self.thread_entry.buffer())
     }
 
     /// Puts a thread draft back. Guarded like the channel composer's: setting
@@ -1334,6 +1350,57 @@ mod panel_width_tests {
             &PanelMode::Search("x".into())
         ));
         assert_eq!(THREAD_COMPOSER_SINGLE_LINE_HEIGHT, 28);
+    }
+
+    #[test]
+    fn thread_composer_floats_over_the_thread() {
+        let ran = crate::gtk_test::run(|| {
+            let panel = RightPanel::new(|| {}, |_| {}, |_| {}, |_, _| {}, |_, _| {}, || {}, |_| {});
+            // The field's own overlay holds only its hint; the next one up
+            // is the thread's.
+            let overlay = panel
+                .thread_entry
+                .ancestor(gtk::Frame::static_type())
+                .and_then(|f| f.ancestor(gtk::Overlay::static_type()))
+                .expect("the composer is an overlay on the thread");
+            assert!(panel.thread_list.is_ancestor(&overlay));
+            assert_eq!(
+                (
+                    panel.thread_list.margin_top(),
+                    panel.thread_list.margin_bottom()
+                ),
+                (0, 0),
+                "a margin would clip the thread short of the panel's bottom"
+            );
+            // An empty field shows its hint, a typed one does not; the emoji
+            // button types into it.
+            let card = panel
+                .thread_entry
+                .ancestor(gtk::Frame::static_type())
+                .unwrap();
+            let field = card.parent().unwrap();
+            let emoji = field.last_child().unwrap();
+            assert!(emoji.has_css_class("composer-emoji"));
+            let hint = |panel: &RightPanel| {
+                let frame = panel
+                    .thread_entry
+                    .ancestor(gtk::Frame::static_type())
+                    .unwrap();
+                let overlay = frame.first_child().unwrap();
+                overlay
+                    .last_child()
+                    .unwrap()
+                    .downcast::<gtk::Label>()
+                    .unwrap()
+            };
+            assert_eq!(hint(&panel).label(), "Reply…");
+            assert!(hint(&panel).is_visible());
+            panel.set_composer_text("hi");
+            assert!(!hint(&panel).is_visible());
+        });
+        if !ran {
+            eprintln!("skipping: no display");
+        }
     }
 }
 

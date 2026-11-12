@@ -9,6 +9,7 @@
 //! to; it is built inline from an `Rc<Ui>` capture instead.
 
 mod account;
+mod adaptive_menu;
 #[cfg(target_os = "android")]
 mod android_context;
 #[cfg(target_os = "android")]
@@ -937,18 +938,16 @@ pub fn start_demo(window: &adw::ApplicationWindow, toasts: &adw::ToastOverlay) {
             chat.demo_scroll_up(px)
         });
     }
+    if std::env::var_os("MATRAS_DEMO_COMPOSER_MENU").is_some() {
+        let chat = ui.chat.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || {
+            chat.demo_open_options()
+        });
+    }
     // The post menu's Edit on our newest message in the open channel, through
     // the same handler a click reaches.
     if std::env::var_os("MATRAS_DEMO_EDIT").is_some() {
-        let mine = {
-            let st = ui.state.borrow();
-            st.current_channel
-                .as_ref()
-                .and_then(|id| st.feeds.get(id))
-                .and_then(|feed| feed.posts.iter().rev().find(|p| p.user_id == st.me.id))
-                .map(|p| p.id.clone())
-        };
-        if let Some(post_id) = mine {
+        if let Some(post_id) = chat::last_own_post(&ui.state) {
             ui.chat
                 .set_composer_text("A draft that comes back after the edit");
             ui.post_action(post_id, PostAction::Edit);

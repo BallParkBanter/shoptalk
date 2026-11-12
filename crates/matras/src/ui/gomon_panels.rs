@@ -614,7 +614,7 @@ impl Ui {
             let ui = self.clone();
             move |_| ui.send_chat()
         });
-        let send = gtk::Button::from_icon_name("mail-send-symbolic");
+        let send = gtk::Button::from_icon_name(super::chat::COMPOSER_SEND_ICON);
         send.set_tooltip_text(Some("Отправить"));
         send.add_css_class("suggested-action");
         send.add_css_class("circular");

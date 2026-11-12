@@ -4,7 +4,7 @@
 //! a "N replies" footer, because you are already in the thread), so the
 //! rendering lives here and the differences are parameters.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -497,7 +497,15 @@ pub fn build(
         row.add_css_class("message-pending");
     }
 
-    let action_bar = hover_actions(post, actions, options.show_thread_footer, mine, saved);
+    let action_bar = hover_actions(
+        post,
+        state,
+        avatars,
+        actions,
+        options.show_thread_footer,
+        mine,
+        saved,
+    );
     if cfg!(target_os = "android") {
         let menu = gtk::Popover::builder()
             .child(&action_bar)
@@ -1848,6 +1856,8 @@ fn unescape(markup: &str) -> String {
 
 fn hover_actions(
     post: &Post,
+    state: &SharedState,
+    avatars: &Avatars,
     actions: &MessageActions,
     allow_thread: bool,
     mine: bool,
@@ -1876,9 +1886,15 @@ fn hover_actions(
     react.set_create_popup_func({
         let post_id = post.id.clone();
         let actions = actions.clone();
+        let state = state.clone();
+        let avatars = avatars.clone();
         move |button| {
             if button.popover().is_none() {
-                button.set_popover(Some(&reaction_picker(&post_id, &actions)));
+                let actions = actions.clone();
+                let post_id = post_id.clone();
+                button.set_popover(Some(&emoji_picker(&state, &avatars, move |name| {
+                    (actions.toggle_reaction)(post_id.clone(), name)
+                })));
             }
         }
     });
@@ -2008,120 +2024,274 @@ fn post_menu(
     (menu, group)
 }
 
-fn reaction_picker(post_id: &str, actions: &MessageActions) -> gtk::Popover {
-    let quick = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(2)
-        .build();
-
-    // The eight most-used sit on top, because most reactions are one of them
-    // and scrolling past them to find one would be the common case made slow.
-    let all = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .min_children_per_line(8)
-        .max_children_per_line(8)
-        .homogeneous(true)
-        .build();
-    let scroller = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .min_content_height(220)
-        .max_content_height(220)
-        .width_request(280)
-        .child(&all)
-        .build();
-
+/// A popover to pick one emoji by its shortcode, as Mattermost's: what you
+/// used lately on top, then the server's own emoji, then the standard set,
+/// with a search over all of them. Reactions and the composer share it, and
+/// a pick from either counts toward the recent list the server keeps for
+/// every client.
+pub(super) fn emoji_picker(
+    state: &SharedState,
+    avatars: &Avatars,
+    on_pick: impl Fn(String) + 'static,
+) -> gtk::Popover {
+    let on_pick: Rc<dyn Fn(String)> = {
+        let state = state.clone();
+        Rc::new(move |name: String| {
+            remember_emoji(&state, &name);
+            on_pick(name)
+        })
+    };
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search emoji")
         .build();
-
+    let sections = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .build();
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .min_content_height(300)
+        .max_content_height(300)
+        .width_request(320)
+        .child(&sections)
+        .build();
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
         .build();
-    content.append(&quick);
     content.append(&search);
     content.append(&scroller);
-
     let popover = gtk::Popover::builder().child(&content).build();
 
-    // Filling the whole table costs a few thousand buttons, so the list is
-    // rebuilt per search instead — and starts on a page of common ones.
-    let fill = {
-        let all = all.clone();
-        let actions = actions.clone();
-        let post_id = post_id.to_string();
-        let popover = popover.clone();
-        move |term: &str| {
-            while let Some(child) = all.first_child() {
-                all.remove(&child);
+    // Custom emoji pictures arrive after the table is drawn; they are filled
+    // in as they land.
+    let waiting: Rc<RefCell<Vec<(gtk::Image, String)>>> = Rc::default();
+    let fill: Rc<dyn Fn(&str)> = {
+        let sections = sections.clone();
+        let state = state.clone();
+        let avatars = avatars.clone();
+        let popover = popover.downgrade();
+        let waiting = waiting.clone();
+        Rc::new(move |term: &str| {
+            let Some(popover) = popover.upgrade() else {
+                return;
+            };
+            while let Some(child) = sections.first_child() {
+                sections.remove(&child);
             }
-            let term = term.trim().to_lowercase();
-            let matches = emojis::iter().filter_map(|e| {
-                let name = e.shortcode()?;
-                (term.is_empty() || name.contains(&term)).then_some((name, e.as_str()))
-            });
-            for (name, glyph) in matches.take(120) {
-                let button = gtk::Button::builder()
-                    .label(glyph)
-                    .tooltip_text(format!(":{name}:"))
+            waiting.borrow_mut().clear();
+            let term = term.trim().trim_matches(':').to_lowercase();
+            let (recent, custom) = {
+                let st = state.borrow();
+                let me = st.me.id.clone();
+                let recent = emoji::recent_names(
+                    st.preferences
+                        .iter()
+                        .find(|p| p.category == emoji::RECENT_CATEGORY && p.name == me)
+                        .map(|p| p.value.as_str()),
+                );
+                (recent, st.custom_emoji.clone().unwrap_or_default())
+            };
+            let standard = emojis::iter().filter_map(|e| e.shortcode().map(str::to_string));
+            let groups: Vec<(&str, Vec<String>)> = if term.is_empty() {
+                let recent = if recent.is_empty() {
+                    emoji::QUICK_REACTIONS
+                        .iter()
+                        .map(|n| n.to_string())
+                        .collect()
+                } else {
+                    recent
+                };
+                vec![
+                    ("Recently Used", recent),
+                    ("Custom", custom),
+                    // ponytail: first 400 standard ones, search reaches the
+                    // rest; categories when somebody misses browsing them.
+                    ("Emoji", standard.take(400).collect()),
+                ]
+            } else {
+                let found = custom
+                    .into_iter()
+                    .chain(standard)
+                    .filter(|n| n.contains(&term))
+                    .take(200)
+                    .collect();
+                vec![("Search Results", found)]
+            };
+            for (title, names) in groups {
+                if names.is_empty() {
+                    continue;
+                }
+                let heading = gtk::Label::builder().label(title).xalign(0.0).build();
+                heading.add_css_class("caption-heading");
+                heading.add_css_class("dim-label");
+                let grid = gtk::FlowBox::builder()
+                    .selection_mode(gtk::SelectionMode::None)
+                    .min_children_per_line(8)
+                    .max_children_per_line(8)
+                    .homogeneous(true)
                     .build();
-                button.add_css_class("flat");
-                button.add_css_class("emoji-button");
-                button.connect_clicked({
-                    let actions = actions.clone();
-                    let post_id = post_id.clone();
-                    let name = name.to_string();
-                    let popover = popover.clone();
-                    move |_| {
-                        popover.popdown();
-                        (actions.toggle_reaction)(post_id.clone(), name.clone());
+                for name in names {
+                    let button = gtk::Button::builder()
+                        .tooltip_text(format!(":{name}:"))
+                        .build();
+                    button.add_css_class("flat");
+                    button.add_css_class("emoji-button");
+                    match emoji::resolve(&name) {
+                        emoji::Rendered::Unicode(glyph) => button.set_label(glyph),
+                        emoji::Rendered::Custom => {
+                            let image = gtk::Image::builder().pixel_size(24).build();
+                            match avatars.custom_emoji(&name) {
+                                Some(texture) => image.set_paintable(Some(&texture)),
+                                None => waiting.borrow_mut().push((image.clone(), name.clone())),
+                            }
+                            button.set_child(Some(&image));
+                        }
                     }
-                });
-                all.append(&button);
+                    button.connect_clicked({
+                        let on_pick = on_pick.clone();
+                        let popover = popover.downgrade();
+                        move |_| {
+                            if let Some(popover) = popover.upgrade() {
+                                popover.popdown();
+                            }
+                            on_pick(name.clone());
+                        }
+                    });
+                    grid.append(&button);
+                }
+                sections.append(&heading);
+                sections.append(&grid);
             }
-        }
+        })
     };
-    // Not until somebody opens it. This table is a hundred and twenty
-    // buttons, it was built for every message in the channel whether or not
-    // anyone ever clicked react, and every redraw threw the lot away and
-    // built them again — which turned out to be most of the memory this app
-    // was using, and most of what it was doing with the processor.
+
+    // ponytail: polls the picture cache while open; a per-key "loaded"
+    // signal on Avatars would replace it.
+    popover.connect_map({
+        let waiting = waiting.clone();
+        let avatars = avatars.clone();
+        move |popover| {
+            let popover = popover.downgrade();
+            let waiting = waiting.clone();
+            let avatars = avatars.clone();
+            glib::timeout_add_local(std::time::Duration::from_millis(300), move || {
+                if !popover.upgrade().is_some_and(|p| p.is_mapped()) {
+                    return glib::ControlFlow::Break;
+                }
+                waiting
+                    .borrow_mut()
+                    .retain(|(image, name)| match avatars.custom_emoji(name) {
+                        Some(texture) => {
+                            image.set_paintable(Some(&texture));
+                            false
+                        }
+                        None => true,
+                    });
+                glib::ControlFlow::Continue
+            });
+        }
+    });
+
+    // Built on first open, not per message: this is hundreds of buttons.
     popover.connect_show({
         let fill = fill.clone();
-        let filled = std::cell::Cell::new(false);
+        let search = search.clone();
+        let state = state.clone();
         move |_| {
-            if !filled.replace(true) {
-                fill("");
-            }
+            search.set_text("");
+            fill("");
+            load_custom_emoji(&state, {
+                let fill = fill.clone();
+                let search = search.clone();
+                move || fill(&search.text())
+            });
         }
     });
     search.connect_search_changed({
         let fill = fill.clone();
         move |entry| fill(&entry.text())
     });
-
-    let grid = quick;
-
-    for name in emoji::QUICK_REACTIONS {
-        let button = gtk::Button::builder()
-            .label(emoji::label(name))
-            .tooltip_text(format!(":{name}:"))
-            .build();
-        button.add_css_class("flat");
-        button.add_css_class("emoji-button");
-        button.connect_clicked({
-            let actions = actions.clone();
-            let post_id = post_id.to_string();
-            let name = (*name).to_string();
-            let popover = popover.clone();
-            move |_| {
-                popover.popdown();
-                (actions.toggle_reaction)(post_id.clone(), name.clone());
-            }
-        });
-        grid.append(&button);
-    }
     popover
+}
+
+/// Fetches the server's custom emoji names once per session, then calls
+/// `done` so an open picker can show them.
+fn load_custom_emoji(state: &SharedState, done: impl FnOnce() + 'static) {
+    let client = {
+        let mut st = state.borrow_mut();
+        if st.custom_emoji.is_some() {
+            return;
+        }
+        // Marks the fetch as started, so a second open does not repeat it.
+        st.custom_emoji = Some(Vec::new());
+        st.client.clone()
+    };
+    let state = state.clone();
+    crate::runtime::spawn(
+        async move {
+            let mut names = Vec::new();
+            for page in 0..50 {
+                let batch = client.custom_emoji(page, 200).await?;
+                let last = batch.len() < 200;
+                names.extend(batch.into_iter().map(|e| e.name));
+                if last {
+                    break;
+                }
+            }
+            Ok::<_, mattermost_api::Error>(names)
+        },
+        move |result| match result {
+            Ok(names) => {
+                state.borrow_mut().custom_emoji = Some(names);
+                done();
+            }
+            Err(e) => {
+                tracing::warn!("custom emoji list: {e}");
+                // Lets the next open try again.
+                state.borrow_mut().custom_emoji = None;
+            }
+        },
+    );
+}
+
+/// Counts one more use of `name` in the recent list, here and on the
+/// server, so the web and mobile clients offer it too.
+fn remember_emoji(state: &SharedState, name: &str) {
+    let (client, pref) = {
+        let mut st = state.borrow_mut();
+        let me = st.me.id.clone();
+        let value = {
+            let old = st
+                .preferences
+                .iter()
+                .find(|p| p.category == emoji::RECENT_CATEGORY && p.name == me)
+                .map(|p| p.value.as_str());
+            emoji::record_recent(old, name)
+        };
+        let pref = mattermost_api::models::Preference {
+            user_id: me.clone(),
+            category: emoji::RECENT_CATEGORY.into(),
+            name: me.clone(),
+            value,
+        };
+        st.preferences
+            .retain(|p| !(p.category == emoji::RECENT_CATEGORY && p.name == me));
+        st.preferences.push(pref.clone());
+        (st.client.clone(), pref)
+    };
+    crate::runtime::spawn(
+        async move {
+            client
+                .save_preferences(&pref.user_id, std::slice::from_ref(&pref))
+                .await
+        },
+        |result| {
+            if let Err(e) = result {
+                tracing::warn!("recent emoji not saved: {e}");
+            }
+        },
+    );
 }
 
 /// Who reacted with one emoji: names in the order they reacted, with the

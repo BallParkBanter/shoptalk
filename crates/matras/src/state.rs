@@ -170,6 +170,9 @@ pub struct AppState {
     /// than picked apart: several features read one key each, and the list is
     /// small.
     pub preferences: Vec<Preference>,
+    /// The server's custom emoji names, fetched when the emoji picker first
+    /// opens. `Some(empty)` while that fetch is under way.
+    pub custom_emoji: Option<Vec<String>>,
     /// When the user map was last refreshed wholesale, so a resync can ask
     /// only for what changed since.
     pub users_fetched_at: Millis,
@@ -313,6 +316,7 @@ impl AppState {
             drafts_synced: true,
             last_seen: HashMap::new(),
             preferences: Vec::new(),
+            custom_emoji: None,
             users_fetched_at: 0,
             seen_invitations: Default::default(),
             team_unreads: HashMap::new(),
