@@ -53,15 +53,15 @@
 /* Mixed against the foreground rather than fixed greys, so the pill follows
    the light/dark theme and the contrast setting on its own. */
 .channel-list > row:hover > .channel-row-background {
-  background-color: color-mix(in srgb, currentColor 7%, transparent);
+  background-color: alpha(currentColor, 0.07);
 }
 
 .channel-list > row:selected > .channel-row-background {
-  background-color: color-mix(in srgb, currentColor 10%, transparent);
+  background-color: alpha(currentColor, 0.10);
 }
 
 .channel-list > row:selected:hover > .channel-row-background {
-  background-color: color-mix(in srgb, currentColor 13%, transparent);
+  background-color: alpha(currentColor, 0.13);
 }
 
 /* Category headers are labels, not rows: no pill, ever. */
@@ -82,7 +82,6 @@
   min-height: 8px;
   border-radius: 999px;
   background-color: currentColor;
-  opacity: 0.55;
 }
 
 /* Who is in a call, in the channel row. */
@@ -100,13 +99,10 @@
   font-size: 0.85rem;
 }
 
-/* Unread channels are heavier; muted ones recede. Mentions get a pill. */
+/* Unread channels are heavier; muted ones recede (.dim-label). Mentions
+   get a pill. */
 .channel-row-unread {
   font-weight: bold;
-}
-
-.channel-row-muted {
-  opacity: 0.55;
 }
 
 .mention-badge {
@@ -147,7 +143,6 @@
 
 .message-timestamp {
   font-size: 0.8rem;
-  opacity: 0.6;
 }
 
 .message-body {
@@ -166,10 +161,9 @@ link:visited {
   text-decoration: none;
 }
 
-/* A fenced code block. Monospace, on its own tinted panel, so it reads as
-   something quoted rather than as more prose. */
+/* A fenced code block (`.monospace` comes from Adwaita), on its own tinted
+   panel, so it reads as something quoted rather than as more prose. */
 .message-code {
-  font-family: monospace;
   font-size: 0.9rem;
   padding: 6px 8px;
 }
@@ -182,7 +176,6 @@ link:visited {
 
 .message-system {
   font-style: italic;
-  opacity: 0.7;
 }
 
 .message-pending {
@@ -191,7 +184,6 @@ link:visited {
 
 .day-separator {
   font-size: 0.8rem;
-  opacity: 0.7;
   margin: 12px 0 4px 0;
 }
 
@@ -200,6 +192,37 @@ link:visited {
 .attachment-card {
   padding: 4px 0;
   margin-top: 4px;
+}
+
+/* A link card's picture, rounded like the card it sits in. */
+.link-image {
+  border-radius: 8px;
+  margin-bottom: 4px;
+}
+.link-image.loading {
+  background-color: alpha(currentColor, 0.06);
+}
+
+/* An attached picture still loading: its own size, faintly filled. */
+.attachment-image.loading {
+  background-color: alpha(currentColor, 0.06);
+  border-radius: 8px;
+}
+
+/* A gomon call card: the icon sits in a disc, green while the call runs. */
+.call-card {
+  padding: 10px 12px;
+  margin-top: 4px;
+}
+.call-card-icon {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 18px;
+  background-color: alpha(currentColor, 0.1);
+}
+.call-card-icon.live {
+  color: @success_fg_color;
+  background-color: @success_bg_color;
 }
 
 /* The message a search hit or an inbox entry pointed at. Fades on its own:
@@ -261,11 +284,42 @@ link:visited {
   background: none;
 }
 
-/* A video with no still yet: a blank tile with the play button in it, so a
-   clip reads as something to watch rather than as a line of text. */
+/* A video in the conversation: one rounded frame holding the still, a
+   large play button and the length in the corner, as messengers draw it. */
+.video-frame {
+  border-radius: 12px;
+  margin-top: 4px;
+  background-color: black;
+}
+
+/* No still yet: a dark tile, so it reads as a clip and not as a hole. */
 .video-tile {
-  border-radius: 8px;
-  background-color: alpha(currentColor, 0.10);
+  background-image: linear-gradient(135deg, #2e3440, #1c1f26);
+}
+
+.video-play {
+  min-width: 56px;
+  min-height: 56px;
+  border-radius: 999px;
+  color: white;
+  background-color: alpha(black, 0.55);
+  -gtk-icon-size: 24px;
+  transition: background-color 150ms ease-out, transform 150ms ease-out;
+}
+
+.video-frame:hover .video-play {
+  background-color: alpha(black, 0.75);
+  transform: scale(1.06);
+}
+
+.video-badge {
+  margin: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: white;
+  background-color: alpha(black, 0.55);
+  font-size: 0.8em;
+  font-weight: 600;
 }
 
 /* A file waiting to go out with the next message. */
@@ -286,24 +340,22 @@ link:visited {
   font-size: 0.8em;
 }
 
-/* The "call in progress" strip above the message list. */
-.call-banner {
-  padding: 6px 12px;
+/* A call in progress is the one banner meant to be noticed, so it keeps the
+   accent colour instead of AdwBanner's neutral grey. */
+banner.call-banner > revealer > widget {
   background-color: @accent_bg_color;
   color: @accent_fg_color;
 }
 
-/* On an accent-coloured banner the default button background disappears, so
-   the join button borrows the banner's own foreground for its outline. */
-.call-banner-join {
-  padding: 2px 16px;
-  min-height: 24px;
+/* On the accent the default button background disappears, so Join borrows
+   the banner's foreground for its outline. */
+banner.call-banner > revealer > widget > button {
   color: @accent_fg_color;
   background-color: alpha(@accent_fg_color, 0.15);
   border: 1px solid alpha(@accent_fg_color, 0.5);
 }
 
-.call-banner-join:hover {
+banner.call-banner > revealer > widget > button:hover {
   background-color: alpha(@accent_fg_color, 0.3);
 }
 
@@ -377,7 +429,6 @@ link:visited {
 .reaction-count {
   font-size: 0.75rem;
   font-weight: bold;
-  opacity: 0.75;
 }
 
 .emoji-button {
@@ -405,11 +456,6 @@ link:visited {
 .right-panel {
   border-left: 1px solid @borders;
   background-color: @view_bg_color;
-}
-
-.inbox-row {
-  padding: 0 6px;
-  border-radius: 8px;
 }
 
 /* A count sitting inside a header-bar button. */
@@ -481,19 +527,19 @@ link:visited {
    Only the ring and the hollow offline fill — a coloured dot stays its colour.
    Hover first: on a hovered selected row the selected tint should win. */
 .navigation-sidebar row:hover .presence-badge {
-  border-color: color-mix(in srgb, @sidebar_fg_color 5%, @sidebar_bg_color);
+  border-color: mix(@sidebar_bg_color, @sidebar_fg_color, 0.05);
 }
 
 .navigation-sidebar row:hover .presence-badge.presence-offline {
-  background-color: color-mix(in srgb, @sidebar_fg_color 5%, @sidebar_bg_color);
+  background-color: mix(@sidebar_bg_color, @sidebar_fg_color, 0.05);
 }
 
 .navigation-sidebar row:selected .presence-badge {
-  border-color: color-mix(in srgb, @sidebar_fg_color 10%, @sidebar_bg_color);
+  border-color: mix(@sidebar_bg_color, @sidebar_fg_color, 0.10);
 }
 
 .navigation-sidebar row:selected .presence-badge.presence-offline {
-  background-color: color-mix(in srgb, @sidebar_fg_color 10%, @sidebar_bg_color);
+  background-color: mix(@sidebar_bg_color, @sidebar_fg_color, 0.10);
 }
 
 /* Remote screens and cameras, floating over the panes. Rounded and shadowed so

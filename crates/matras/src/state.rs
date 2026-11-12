@@ -392,7 +392,9 @@ impl AppState {
     }
 
     /// How a user should be named in this server's configured style.
-    pub fn apply_statuses(&mut self, statuses: Vec<Status>) {
+    /// Whether any presence dot changed colour.
+    pub fn apply_statuses(&mut self, statuses: Vec<Status>) -> bool {
+        let mut changed = false;
         for status in statuses {
             // The last-activity stamp comes along with presence and is the
             // only thing that can answer "when were they last here".
@@ -400,9 +402,26 @@ impl AppState {
                 self.last_seen
                     .insert(status.user_id.clone(), status.last_activity_at);
             }
-            self.statuses
-                .insert(status.user_id.clone(), status.presence());
+            let presence = status.presence();
+            changed |= self.statuses.insert(status.user_id, presence) != Some(presence);
         }
+        changed
+    }
+
+    /// Whose presence to ask the server about again: me (the account button),
+    /// every DM partner, and everyone whose dot has been drawn at all
+    /// (message authors, profiles).
+    pub fn presence_watch_ids(&self) -> Vec<String> {
+        let mut ids: HashSet<String> = self.statuses.keys().cloned().collect();
+        ids.insert(self.me.id.clone());
+        ids.extend(
+            self.channels
+                .values()
+                .filter_map(|c| c.dm_teammate_id(&self.me.id))
+                .map(str::to_string),
+        );
+        ids.remove("");
+        ids.into_iter().collect()
     }
 
     pub fn presence(&self, user_id: &str) -> Presence {
@@ -416,6 +435,16 @@ impl AppState {
     /// Unread thread count for the badge on the inbox button.
     pub fn unread_threads(&self) -> i64 {
         self.thread_inbox.iter().filter(|t| t.is_unread()).count() as i64
+    }
+
+    /// The number both inbox buttons show, so the sidebar and the chat header
+    /// cannot disagree about it.
+    pub fn inbox_badge_count(&self) -> i64 {
+        self.mentions
+            .len()
+            .min(99)
+            .max(self.unread_threads().max(0) as usize) as i64
+            + self.reaction_unread
     }
 
     /// Applies a post to whichever feeds hold it: the channel, the thread, or
@@ -434,10 +463,36 @@ impl AppState {
         if post.is_reply() {
             // Keep the root's reply counter live, since that is the only
             // affordance leading into the thread.
+            //
+            // Every post comes through here, and the same reply comes through
+            // several times: the optimistic copy the composer draws, the REST
+            // result of that send, the websocket echo of it, a redelivery
+            // after a reconnect, an edit, a permalink or saved-post fetch. So
+            // the counter cannot be a blind `+= 1` — it has to move only for a
+            // reply we have not already counted, and the post itself says
+            // which one it is:
+            //
+            // * a copy we wrote ourselves has `id == pending_post_id`, and the
+            //   server's version of it carries that pending id under a real
+            //   id, which is how the echo is recognised as already counted —
+            //   the same key `ChannelFeed::upsert` retires the copy by;
+            // * the root's `last_reply_at` is the newest reply anyone knows
+            //   of, so a reply not newer than that is one we already hold.
+            let mine = post.id == post.pending_post_id;
+            let echo_of_mine =
+                !mine && !post.pending_post_id.is_empty() && post.user_id == self.me.id;
             if let Some(feed) = self.feeds.get_mut(&post.channel_id) {
                 if let Some(root_post) = feed.posts.iter_mut().find(|p| p.id == root) {
-                    root_post.reply_count += 1;
-                    root_post.last_reply_at = post.create_at;
+                    if mine || (!echo_of_mine && post.create_at > root_post.last_reply_at) {
+                        root_post.reply_count += 1;
+                    }
+                    // An optimistic copy is stamped with our own clock. Letting
+                    // it set the watermark would make every real reply that
+                    // lands within the client's clock skew look like one we
+                    // already have, so only server posts move it.
+                    if !mine {
+                        root_post.last_reply_at = root_post.last_reply_at.max(post.create_at);
+                    }
                 }
             }
             if self.crt_enabled {
@@ -597,6 +652,144 @@ mod tests {
             create_at: at,
             ..Default::default()
         }
+    }
+
+    /// A state holding one channel with one root post that already has
+    /// `replies` replies, the way the server reported it.
+    fn state_with_root(replies: i64) -> AppState {
+        let me = User {
+            id: "me".into(),
+            ..Default::default()
+        };
+        let mut st = AppState::new(
+            Client::new("https://test.invalid").expect("static url"),
+            me,
+            ClientConfig::default(),
+            true,
+        );
+        let mut root = post("root", 100);
+        root.channel_id = "chan".into();
+        root.reply_count = replies;
+        root.last_reply_at = if replies > 0 { 100 } else { 0 };
+        st.feeds
+            .insert("chan".into(), ChannelFeed::from_posts(vec![root]));
+        st
+    }
+
+    #[test]
+    fn inbox_badge_counts_reactions_on_top_of_mentions() {
+        let mut st = state_with_root(0);
+        st.mentions = vec![post("m1", 1), post("m2", 2)];
+        st.reaction_unread = 3;
+        assert_eq!(st.inbox_badge_count(), 5);
+    }
+
+    fn reply(id: &str, at: Millis, user_id: &str) -> Post {
+        Post {
+            id: id.into(),
+            create_at: at,
+            channel_id: "chan".into(),
+            root_id: "root".into(),
+            user_id: user_id.into(),
+            ..Default::default()
+        }
+    }
+
+    fn counter(st: &AppState) -> i64 {
+        st.feeds["chan"].posts[0].reply_count
+    }
+
+    #[test]
+    fn our_own_reply_counts_once_across_the_optimistic_copy_and_its_echo() {
+        let mut st = state_with_root(7);
+
+        // What the composer draws immediately: id and pending id are the same
+        // locally generated string.
+        let mut optimistic = reply("pending-1", 150, "me");
+        optimistic.pending_post_id = "pending-1".into();
+        st.apply_post(optimistic);
+        assert_eq!(counter(&st), 8, "the footer moves without the round trip");
+
+        // The REST result and the websocket echo are the same post arriving
+        // twice, both carrying the pending id back.
+        let mut confirmed = reply("real-1", 160, "me");
+        confirmed.pending_post_id = "pending-1".into();
+        st.apply_post(confirmed.clone());
+        st.apply_post(confirmed);
+        assert_eq!(counter(&st), 8, "the echo is not a second reply");
+    }
+
+    #[test]
+    fn someone_elses_reply_counts_once_however_often_it_is_delivered() {
+        let mut st = state_with_root(7);
+
+        let theirs = reply("r-1", 150, "lena");
+        st.apply_post(theirs.clone());
+        assert_eq!(counter(&st), 8);
+
+        // A reconnect replays what we already have — same post, same id.
+        st.apply_post(theirs.clone());
+        // As does an edit of it, which arrives as a whole post.
+        let mut edited = theirs;
+        edited.message = "second thoughts".into();
+        st.apply_post(edited);
+        assert_eq!(counter(&st), 8, "redelivery is not a new reply");
+
+        // A genuinely newer one still counts.
+        st.apply_post(reply("r-2", 160, "mikk"));
+        assert_eq!(counter(&st), 9);
+    }
+
+    #[test]
+    fn a_reply_older_than_the_root_knows_about_is_history_not_news() {
+        let mut st = state_with_root(7);
+        st.apply_post(reply("r-old", 50, "sara"));
+        assert_eq!(
+            counter(&st),
+            7,
+            "a permalink or saved-post fetch must not inflate the count"
+        );
+    }
+
+    #[test]
+    fn polled_statuses_report_changes_and_cover_dm_partners() {
+        let client = Client::new("http://x.test").unwrap();
+        let me = User {
+            id: "me".into(),
+            ..Default::default()
+        };
+        let mut st = AppState::new(client, me, ClientConfig::default(), false);
+        let dm = Channel {
+            id: "dm".into(),
+            r#type: ChannelType::Direct,
+            name: "me__olga".into(),
+            ..Default::default()
+        };
+        st.channels.insert(dm.id.clone(), dm);
+        let status = |user: &str, s: &str| Status {
+            user_id: user.into(),
+            status: s.into(),
+            ..Default::default()
+        };
+
+        // Never seen yet, but a DM row shows her dot and the account button
+        // shows mine: ask about both.
+        let mut ids = st.presence_watch_ids();
+        ids.sort();
+        assert_eq!(ids, ["me", "olga"]);
+
+        assert!(st.apply_statuses(vec![status("olga", "online"), status("bob", "online")]));
+        assert!(
+            !st.apply_statuses(vec![status("olga", "online")]),
+            "no change"
+        );
+        // The auto-away the websocket never tells other users about.
+        assert!(st.apply_statuses(vec![status("olga", "away")]));
+        assert_eq!(st.presence("olga"), Presence::Away);
+
+        let mut ids = st.presence_watch_ids();
+        ids.sort();
+        assert_eq!(ids, ["bob", "me", "olga"]);
     }
 
     #[test]

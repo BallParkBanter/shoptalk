@@ -11,7 +11,7 @@ repository.workspace = true
 bytes = "1"
 futures-util.workspace = true
 livekit-protocol = "0.8"
-mattermost-api = { version = "0.1.0", path = "../mattermost-api" }
+mattermost-api = { path = "../mattermost-api" }
 prost = "0.14"
 rand = "0.9.5"
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }

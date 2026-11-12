@@ -27,6 +27,8 @@ struct Inner {
     /// The head of a video file — not a decoded image, so it sits beside
     /// `textures` rather than in it. See [`Avatars::video_head`].
     heads: HashMap<String, Rc<Vec<u8>>>,
+    /// How long each clip with a kept still runs, in microseconds.
+    durations: HashMap<String, i64>,
     /// In flight, so redrawing a hundred messages does not start a hundred
     /// downloads of the same face.
     pending: HashSet<String>,
@@ -85,6 +87,8 @@ const FILE_PREFIX: &str = "file:";
 /// Marks a cache key as a file's larger preview image, on the same cache but
 /// never colliding with its own thumbnail entry.
 const FILE_PREVIEW_PREFIX: &str = "preview:";
+/// Marks a cache key as a link preview's picture, keyed by its URL.
+const LINK_IMAGE_PREFIX: &str = "link-image:";
 /// Marks a cache key as a custom emoji, looked up by name rather than by id.
 const EMOJI_PREFIX: &str = "emoji:";
 /// Marks a cache key as a video's head bytes (see [`Avatars::video_head`]).
@@ -100,6 +104,9 @@ const POSTER_PREFIX: &str = "poster:";
 /// cheaply from what did come back, and the caller gives up rather than
 /// asking for more.
 const VIDEO_HEAD_BYTES: u64 = 1_500_000;
+/// The most fetched from the end of an MP4 for its index. A phone clip's is
+/// tens of kilobytes; an hour of video runs to a few megabytes.
+const VIDEO_TAIL_BYTES: u64 = 8_000_000;
 
 /// How much decoded picture to hold, in bytes. Counting entries was the wrong
 /// unit by two orders of magnitude: an avatar is a few kilobytes and a posted
@@ -125,7 +132,9 @@ const MAX_DECODED: i32 = 1000;
 /// in. `Pixbuf` scales during decode, so the full-size image is never held.
 /// Faces and emoji are already small; only the file images are worth scaling.
 fn decode(id: &str, bytes: Vec<u8>) -> Result<gdk::Texture, glib::Error> {
-    let big = id.starts_with(FILE_PREVIEW_PREFIX) || id.starts_with(FILE_PREFIX);
+    let big = id.starts_with(FILE_PREVIEW_PREFIX)
+        || id.starts_with(FILE_PREFIX)
+        || id.starts_with(LINK_IMAGE_PREFIX);
     let data = glib::Bytes::from_owned(bytes);
     if !big {
         return gdk::Texture::from_bytes(&data);
@@ -194,6 +203,11 @@ impl Avatars {
         self.cached(&format!("{FILE_PREFIX}{file_id}"))
     }
 
+    /// The picture a link preview carries, through the server's image proxy.
+    pub fn link_image(&self, url: &str) -> Option<gdk::Texture> {
+        self.cached(&format!("{LINK_IMAGE_PREFIX}{url}"))
+    }
+
     /// An attached image's larger preview (server-capped at 1920px wide),
     /// for showing it inline without either a blurry thumbnail or a full
     /// download of the original.
@@ -221,17 +235,60 @@ impl Avatars {
             .cloned()
     }
 
+    /// How long a clip with a kept still runs, in microseconds; 0 if unknown.
+    pub fn poster_duration(&self, file_id: &str) -> i64 {
+        self.inner
+            .borrow()
+            .durations
+            .get(file_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Keeps a still that was just taken, so the next redraw of that row
     /// draws a picture instead of starting a decoder over again.
-    pub fn remember_poster(&self, file_id: &str, texture: gdk::Texture) {
+    pub fn remember_poster(&self, file_id: &str, texture: gdk::Texture, duration: i64) {
         let key = format!("{POSTER_PREFIX}{file_id}");
         let mut inner = self.inner.borrow_mut();
+        if duration > 0 {
+            inner.durations.insert(file_id.to_string(), duration);
+        }
         inner.held += texture_bytes(&texture);
         inner.order.push(key.clone());
         if let Some(old) = inner.textures.insert(key, texture) {
             inner.held = inner.held.saturating_sub(texture_bytes(&old));
         }
         inner.trim();
+    }
+
+    /// Records that a video's head cannot make a still — its index sits after
+    /// the media, or the codec is missing — and lets the bytes go.
+    ///
+    /// Without this the head stayed wanted for ever: the small head cache
+    /// evicted it for another clip's, the row asked again, the answer came
+    /// back from disk at once and rebuilt the row, which evicted the next
+    /// one. A channel with more clips than the cache holds rebuilt its video
+    /// rows several times a second, each time with a fresh decoder — the
+    /// blinking first video.
+    pub fn no_still(&self, file_id: &str) {
+        let key = format!("{VIDEO_HEAD_PREFIX}{file_id}");
+        let mut inner = self.inner.borrow_mut();
+        inner.heads.remove(&key);
+        inner.failed.insert(key);
+    }
+
+    /// [`video_head`](Avatars::video_head), taken out of the cache: a head is
+    /// read once, into the file a still is made from, and one left behind
+    /// took a slot that another clip's head was then evicted from — which
+    /// asked again, landed, rebuilt its row and evicted the next, round and
+    /// round.
+    pub fn take_video_head(&self, file_id: &str) -> Option<Rc<Vec<u8>>> {
+        let head = self.video_head(file_id)?;
+        self.inner
+            .borrow_mut()
+            .heads
+            .remove(&format!("{VIDEO_HEAD_PREFIX}{file_id}"));
+        Some(head)
     }
 
     pub fn video_head(&self, file_id: &str) -> Option<Rc<Vec<u8>>> {
@@ -329,17 +386,46 @@ impl Avatars {
                     // File ids identify immutable uploads.
                     std::time::Duration::from_secs(30 * 24 * 60 * 60)
                 };
-                let cache_key = fetch_id.clone();
+                // Heads cached before the tail of an MP4 was fetched too are
+                // the ones that never made a still; a new key leaves them.
+                let cache_key = if fetch_id.starts_with(VIDEO_HEAD_PREFIX) {
+                    format!("{fetch_id}#tail")
+                } else {
+                    fetch_id.clone()
+                };
                 resources
                     .get_or_fetch(cache_key, ttl, || async move {
                         if let Some(file_id) = fetch_id.strip_prefix(FILE_PREFIX) {
                             return client.file_thumbnail_bytes(file_id).await;
                         }
+                        if let Some(url) = fetch_id.strip_prefix(LINK_IMAGE_PREFIX) {
+                            // The server's proxy when it has one; it refuses
+                            // when it does not, and then the picture comes
+                            // from the site, as the web client loads it.
+                            return match client.proxied_image_bytes(url).await {
+                                Ok(bytes) => Ok(bytes),
+                                Err(_) => client.external_image_bytes(url).await,
+                            };
+                        }
                         if let Some(file_id) = fetch_id.strip_prefix(FILE_PREVIEW_PREFIX) {
                             return client.file_preview_bytes(file_id).await;
                         }
                         if let Some(file_id) = fetch_id.strip_prefix(VIDEO_HEAD_PREFIX) {
-                            return client.download_file_range(file_id, VIDEO_HEAD_BYTES).await;
+                            let head = client
+                                .download_file_range(file_id, VIDEO_HEAD_BYTES)
+                                .await?;
+                            // An MP4 with its index at the end: fetch the end
+                            // too, as a browser would. Failing that, the head
+                            // alone still says "no still" correctly.
+                            if let Some(offset) = crate::ui::media::mp4_tail_offset(&head) {
+                                if let Ok(tail) = client
+                                    .download_file_range_from(file_id, offset, VIDEO_TAIL_BYTES)
+                                    .await
+                                {
+                                    return Ok(crate::ui::media::sparse_head(&head, offset, &tail));
+                                }
+                            }
+                            return Ok(head);
                         }
                         if let Some(name) = fetch_id.strip_prefix(EMOJI_PREFIX) {
                             let emoji = client.emoji_by_name(name).await?;

@@ -12,7 +12,12 @@
 //! ```
 //!
 //! Log in with any username and password. A background "colleague" posts every
-//! few seconds so live updates are visible without a second client.
+//! few seconds so live updates are visible without a second client, and every
+//! fifth of those goes into the seeded thread.
+//!
+//! Seeding and behaviour come from the environment: `MM_HISTORY`,
+//! `MM_CHANNELS`, `MM_THREAD_REPLIES`, `MM_BOT_SECONDS`, `MM_TESTSERVER_ADDR`,
+//! and `MM_DUPLICATE_POSTS=1` to send every `posted` event twice.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -40,6 +45,8 @@ const TEAM: &str = "tttttttttttttttttttttttcor";
 const GENERAL: &str = "cccccccccccccccccccccgener";
 const DEV: &str = "ccccccccccccccccccccccdeve";
 const DM_LENA: &str = "cccccccccccccccccccccdmlen";
+/// Stands in for the seeded thread's root id in the colleague bot's script.
+const THREAD: &str = "<thread>";
 
 fn now() -> i64 {
     SystemTime::now()
@@ -69,6 +76,9 @@ struct Post {
 struct Db {
     posts: Vec<Post>,
     next_id: i64,
+    /// The seeded thread's root, so the colleague bot can answer in it. Its id
+    /// is generated, so it cannot be written into the bot's script.
+    thread_root: String,
 }
 
 struct App {
@@ -165,6 +175,16 @@ impl App {
     }
 
     fn post_channel_event(&self, post: &Value, mentions: Vec<&str>) {
+        // A resuming client is replayed events it may already have applied, so
+        // the same post really does arrive twice. `MM_DUPLICATE_POSTS=1` makes
+        // that the normal case instead of a race that has to be won.
+        if std::env::var("MM_DUPLICATE_POSTS").as_deref() == Ok("1") {
+            self.emit_channel_event(post, &mentions);
+        }
+        self.emit_channel_event(post, &mentions);
+    }
+
+    fn emit_channel_event(&self, post: &Value, mentions: &[&str]) {
         let channel_id = post["channel_id"].as_str().unwrap_or_default().to_string();
         let user_id = post["user_id"].as_str().unwrap_or_default();
         self.emit(
@@ -178,7 +198,7 @@ impl App {
                 "sender_name": username(user_id),
                 "team_id": TEAM,
                 "set_online": true,
-                "mentions": serde_json::to_string(&mentions).unwrap(),
+                "mentions": serde_json::to_string(mentions).unwrap(),
             }),
             json!({ "channel_id": channel_id, "team_id": TEAM }),
         );
@@ -451,11 +471,23 @@ fn post_list(app: &App, filter: impl Fn(&Value) -> bool) -> Value {
     })
 }
 
+/// `MM_POSTS_DELAY_MS` slows the channel post fetches, to see what the client
+/// shows while it waits on a slow network.
+async fn posts_delay() {
+    if let Some(ms) = std::env::var("MM_POSTS_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    }
+}
+
 async fn channel_posts(
     State(app): State<Arc<App>>,
     Path(channel_id): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Json<Value> {
+    posts_delay().await;
     let since: i64 = q.get("since").and_then(|s| s.parse().ok()).unwrap_or(0);
     let crt = q.get("collapsedThreads").map(String::as_str) == Some("true");
     let before = q.get("before").map(String::as_str);
@@ -509,6 +541,7 @@ async fn unread_posts(
     Path(channel_id): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Json<Value> {
+    posts_delay().await;
     let crt = q.get("collapsedThreads").map(String::as_str) == Some("true");
     Json(post_list(&app, |p| {
         p["channel_id"] == channel_id.as_str()
@@ -542,11 +575,24 @@ async fn users_query(Query(q): Query<HashMap<String, String>>) -> Json<Value> {
 }
 
 async fn statuses(Json(ids): Json<Vec<String>>) -> Json<Value> {
+    // Lena drifts between online and away every `MM_AWAY_SECONDS` (default
+    // 90), and — exactly like the real server, which publishes status_change
+    // to that user's own sessions only — nobody else is told over the socket.
+    let period = std::env::var("MM_AWAY_SECONDS")
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|&s| s > 0)
+        .unwrap_or(90);
+    let lena = if (now() / 1000 / period) % 2 == 0 {
+        "online"
+    } else {
+        "away"
+    };
     Json(Value::Array(
         ids.iter()
             .map(|i| {
                 let status = match i.as_str() {
-                    LENA => "online",
+                    LENA => lena,
                     MIKK => "away",
                     SARA => "dnd",
                     _ => "online",
@@ -770,7 +816,7 @@ async fn handle_socket(socket: WebSocket, app: Arc<App>, uid: String) {
 
 // ────────────────────────────────────────────────────────────── seed & bot
 
-fn seed(app: &App) {
+fn seed(app: &App) -> String {
     // A scrollback long enough to page through. Seven seeded posts fit on one
     // screen, so pagination and scroll-anchor work cannot be exercised without
     // it. `MM_HISTORY=400` is what the profiling runs use.
@@ -803,6 +849,22 @@ fn seed(app: &App) {
         &root_id,
     );
 
+    // The same argument as `MM_HISTORY`, one panel to the right: two replies
+    // fit on one screen, so nothing about the thread panel's virtualisation or
+    // its scroll anchoring can be exercised against them.
+    // `MM_THREAD_REPLIES=300` is what the profiling runs use.
+    let thread_replies: usize = std::env::var("MM_THREAD_REPLIES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    for i in 0..thread_replies {
+        let author = [MIKK, LENA, SARA, ME][i % 4];
+        app.add_post(DEV, author, &format!("Thread reply {}", i + 1), &root_id);
+    }
+    // The bot answers in this thread, so a reply can arrive without a hand
+    // on the keyboard — which is the only way to watch the counter move.
+    app.db.lock().unwrap().thread_root = root_id.clone();
+
     app.add_post(
         DEV,
         LENA,
@@ -827,10 +889,15 @@ fn seed(app: &App) {
         });
         apply_reaction(app, &root_id, &reaction, true);
     }
+    root_id
 }
 
 /// Posts every few seconds so live updates are visible with one client open.
-async fn colleague(app: Arc<App>) {
+///
+/// One of the lines lands in the seeded thread rather than in its channel:
+/// whether the thread panel drags a reader to the end when a reply arrives can
+/// only be seen with a reply actually arriving into an open thread.
+async fn colleague(app: Arc<App>, thread_root: String) {
     let lines = [
         (LENA, DEV, "Rebased onto the reconnect branch.", ""),
         (
@@ -840,12 +907,21 @@ async fn colleague(app: Arc<App>) {
             "",
         ),
         (
+            MIKK,
+            DEV,
+            "Confirmed against the track-id path as well.",
+            thread_root.as_str(),
+        ),
+        (
             SARA,
             GENERAL,
             "Docs for the data channel are in the wiki now.",
             "",
         ),
         (LENA, DM_LENA, "It did — thanks.", ""),
+        // Answers in the seeded thread, whose root id is only known at run
+        // time — hence the placeholder.
+        (SARA, DEV, "One more thought on that thread.", THREAD),
     ];
     let mut i = 0usize;
     loop {
@@ -857,15 +933,21 @@ async fn colleague(app: Arc<App>) {
             .unwrap_or(12);
         tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
         let (user_id, channel_id, message, root) = lines[i % lines.len()];
+        let root = match root {
+            THREAD => app.db.lock().unwrap().thread_root.clone(),
+            other => other.to_string(),
+        };
         // With generated channels present, spread the noise across them: the
         // sidebar's redraw cost is per row, and it only shows when the badges
         // move around a long list rather than in the same three places.
+        // A reply is the exception: it belongs to its root's channel.
         let channel_id = match filler_count() {
+            _ if !root.is_empty() => channel_id.to_string(),
             0 => channel_id.to_string(),
             n => filler_id(i % n),
         };
         i += 1;
-        let post = app.add_post(&channel_id, user_id, message, root);
+        let post = app.add_post(&channel_id, user_id, message, &root);
         let mentions = if message.contains("@anton") {
             vec![ME]
         } else {
@@ -891,9 +973,9 @@ async fn main() {
         livekit_url: std::env::var("LIVEKIT_URL")
             .unwrap_or_else(|_| "ws://127.0.0.1:7880".to_string()),
     });
-    seed(&app);
+    let thread_root = seed(&app);
     gomon::seed(&app);
-    tokio::spawn(colleague(app.clone()));
+    tokio::spawn(colleague(app.clone(), thread_root));
     tokio::spawn(gomon::ring_later(app.clone()));
 
     let api = Router::new()

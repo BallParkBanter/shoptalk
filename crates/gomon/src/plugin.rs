@@ -280,6 +280,8 @@ pub struct CallPost {
     /// Who was invited but never joined, names only.
     pub missed: Vec<String>,
     pub recording_url: Option<String>,
+    /// What a phone or a meeting room dials in with; empty when there is none.
+    pub pin: String,
 }
 
 impl CallPost {
@@ -308,6 +310,7 @@ impl CallPost {
                 Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
                 _ => None,
             },
+            pin: str_prop("pin"),
         }
     }
 

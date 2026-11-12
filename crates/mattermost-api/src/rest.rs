@@ -1382,10 +1382,22 @@ impl Client {
     /// and answers `206 Partial Content`; a proxy that strips the header
     /// falls back to the whole file, which still decodes, just costs more.
     pub async fn download_file_range(&self, file_id: &str, len: u64) -> Result<Vec<u8>> {
+        self.download_file_range_from(file_id, 0, len).await
+    }
+
+    /// Up to `len` bytes of a file from `start` — the end of an MP4 whose
+    /// index was written last, say.
+    pub async fn download_file_range_from(
+        &self,
+        file_id: &str,
+        start: u64,
+        len: u64,
+    ) -> Result<Vec<u8>> {
+        let end = start + len.saturating_sub(1);
         let resp = self
             .send(
                 self.request(Method::GET, &self.api(&format!("/files/{file_id}")))
-                    .header(RANGE, format!("bytes=0-{}", len.saturating_sub(1))),
+                    .header(RANGE, format!("bytes={start}-{end}")),
             )
             .await?;
         Ok(resp.bytes().await?.to_vec())
@@ -1601,6 +1613,31 @@ impl Client {
         let resp = self
             .send(self.request(Method::GET, &self.api(&format!("/users/{user_id}/image"))))
             .await?;
+        Ok(resp.bytes().await?.to_vec())
+    }
+
+    /// `GET /api/v4/image?url=` — a picture from another site, by way of the
+    /// server: its image proxy when one is set up, otherwise a redirect to the
+    /// picture itself. The way the web client loads a link preview's image,
+    /// and the session header is not carried across to the other site.
+    pub async fn proxied_image_bytes(&self, url: &str) -> Result<Vec<u8>> {
+        let encoded: String = url::form_urlencoded::byte_serialize(url.as_bytes()).collect();
+        let resp = self
+            .send(self.request(Method::GET, &self.api(&format!("/image?url={encoded}"))))
+            .await?;
+        Ok(resp.bytes().await?.to_vec())
+    }
+
+    /// A picture straight from another site, for a server with no image proxy
+    /// (`HasImageProxy` false), where the web client does the same. Sent bare:
+    /// no session token and no connection id, since neither is that site's
+    /// business. Only http(s).
+    pub async fn external_image_bytes(&self, url: &str) -> Result<Vec<u8>> {
+        let parsed = url::Url::parse(url)?;
+        if !matches!(parsed.scheme(), "https" | "http") {
+            return Err(Error::Url(url::ParseError::RelativeUrlWithoutBase));
+        }
+        let resp = self.send(self.http.request(Method::GET, parsed)).await?;
         Ok(resp.bytes().await?.to_vec())
     }
 

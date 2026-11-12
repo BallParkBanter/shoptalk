@@ -13,8 +13,8 @@ use gtk::glib;
 use mattermost_api::models::{Millis, Post};
 
 use crate::avatars::Avatars;
-use crate::state::{ChannelFeed, SharedState};
-use crate::ui::chat::{composer_content_height, post_revision};
+use crate::state::SharedState;
+use crate::ui::chat::{self, composer_content_height, post_revision, RenderContext};
 use crate::ui::message::{self, MessageActions, RowOptions};
 
 const THREAD_COMPOSER_SINGLE_LINE_HEIGHT: i32 = 28;
@@ -30,15 +30,17 @@ pub enum PanelMode {
     Search(String),
 }
 
-/// Whether the panel needs its own close control in addition to the window
-/// close button.
-pub fn explicit_close_visible(mode: &PanelMode) -> bool {
-    !matches!(mode, PanelMode::Inbox | PanelMode::Thread(_))
+/// Whether the panel is one the window close button dismisses: the inbox, or
+/// a thread laid over the conversation. A thread in its own column on a wide
+/// window is not covering anything, so the window button closes the window.
+pub fn window_close_dismisses_panel(mode: &PanelMode, overlaid: bool) -> bool {
+    overlaid && matches!(mode, PanelMode::Inbox | PanelMode::Thread(_))
 }
 
-/// Whether a window close request should dismiss the inbox panel first.
-pub fn window_close_dismisses_panel(mode: &PanelMode) -> bool {
-    matches!(mode, PanelMode::Inbox | PanelMode::Thread(_))
+/// Whether the panel needs its own close control in addition to the window
+/// close button.
+pub fn explicit_close_visible(mode: &PanelMode, overlaid: bool) -> bool {
+    !window_close_dismisses_panel(mode, overlaid)
 }
 
 /// Threads become an overlay when the window cannot comfortably hold three
@@ -58,12 +60,21 @@ pub struct RightPanel {
     /// pointer moves again. Redrawing only when this changes is what stops
     /// that.
     drawn: Cell<Option<u64>>,
+    /// Whether the panel is laid over the conversation rather than beside it.
+    overlaid: Cell<bool>,
     title: gtk::Label,
     subtitle: gtk::Label,
     stack: gtk::Stack,
 
-    thread_list: gtk::Box,
-    thread_scroller: gtk::ScrolledWindow,
+    thread_items: gtk::gio::ListStore,
+    thread_list: gtk::ListView,
+    thread_context: Rc<RefCell<Option<RenderContext>>>,
+    /// Which thread the model holds, so a redraw can tell itself apart from
+    /// arriving in a different one.
+    showing_thread: RefCell<Option<String>>,
+    /// False while the reader is scrolled up in a thread, so an arriving reply
+    /// does not drag them to the end of it.
+    pinned_to_bottom: Rc<RefCell<bool>>,
     thread_entry: gtk::TextView,
     follow: gtk::ToggleButton,
     /// Set while the toggle is being synced from state, so it does not report
@@ -75,9 +86,9 @@ pub struct RightPanel {
     search_list: gtk::Box,
 
     inbox_stack: gtk::Stack,
-    saved_list: gtk::Box,
-    mentions_list: gtk::Box,
-    threads_list: gtk::Box,
+    saved_list: gtk::ListBox,
+    mentions_list: gtk::ListBox,
+    threads_list: gtk::ListBox,
 
     on_open_thread: Rc<dyn Fn(String)>,
     /// (channel id, root post id — empty when the target is a root post)
@@ -117,7 +128,7 @@ impl RightPanel {
 
         let close = gtk::Button::builder()
             .icon_name("window-close-symbolic")
-            .tooltip_text("Close panel")
+            .tooltip_text("Close Panel")
             .build();
         close.add_css_class("flat");
         close.connect_clicked(move |_| on_close());
@@ -129,8 +140,8 @@ impl RightPanel {
         // Following a thread is how you keep getting told about it after you
         // stop being mentioned in it, so it belongs on the thread itself.
         let follow = gtk::ToggleButton::builder()
-            .icon_name("bookmark-new-symbolic")
-            .tooltip_text("Follow this thread")
+            .icon_name("preferences-system-notifications-symbolic")
+            .tooltip_text(follow_tooltip(false))
             .visible(false)
             .build();
         follow.add_css_class("flat");
@@ -138,6 +149,7 @@ impl RightPanel {
         follow.connect_toggled({
             let updating = updating_follow.clone();
             move |button| {
+                button.set_tooltip_text(Some(follow_tooltip(button.is_active())));
                 if !*updating.borrow() {
                     on_follow(button.is_active());
                 }
@@ -148,21 +160,70 @@ impl RightPanel {
         header.pack_end(&follow);
 
         // ---- thread page
-        let thread_list = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
-            .margin_top(12)
-            .margin_bottom(12)
-            .margin_start(12)
-            .margin_end(12)
-            .valign(gtk::Align::End)
-            .vexpand(true)
-            .build();
+        let thread_items = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
+        let thread_context: Rc<RefCell<Option<RenderContext>>> = Rc::new(RefCell::new(None));
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_bind({
+            let thread_context = thread_context.clone();
+            move |_, object| {
+                let list_item = object
+                    .downcast_ref::<gtk::ListItem>()
+                    .expect("factory must receive GtkListItem");
+                let Some(item) = list_item.item().and_downcast::<glib::BoxedAnyObject>() else {
+                    return;
+                };
+                let Some(context) = thread_context.borrow().clone() else {
+                    return;
+                };
+                list_item.set_selectable(false);
+                list_item.set_activatable(false);
+                let child = render_thread_item(&item.borrow::<ThreadItem>(), &context);
+                child.set_hexpand(true);
+                list_item.set_child(Some(&child));
+            }
+        });
+        factory.connect_unbind(|_, object| {
+            object
+                .downcast_ref::<gtk::ListItem>()
+                .expect("factory must receive GtkListItem")
+                .set_child(gtk::Widget::NONE)
+        });
+
+        let selection = gtk::NoSelection::new(Some(thread_items.clone()));
+        let thread_list = gtk::ListView::new(Some(selection), Some(factory));
+        thread_list.add_css_class("message-list");
+        thread_list.set_single_click_activate(false);
+        thread_list.set_tab_behavior(gtk::ListTabBehavior::Item);
+        // Align::End used to bottom-anchor a short thread, but it also caps the
+        // list at its natural height, and a virtual list needs the whole
+        // viewport to work out which rows are visible.
+        thread_list.set_valign(gtk::Align::Fill);
+        thread_list.set_vexpand(true);
+        thread_list.set_hexpand(true);
+        thread_list.set_show_separators(false);
+        thread_list.set_margin_top(12);
+        thread_list.set_margin_bottom(12);
+        thread_list.set_margin_start(12);
+        thread_list.set_margin_end(12);
+
         let thread_scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
+            // It must be the direct child, or the list cannot tell which rows
+            // are off-screen and therefore recyclable.
             .child(&thread_list)
             .build();
+
+        let pinned_to_bottom = Rc::new(RefCell::new(true));
+        {
+            let pinned = pinned_to_bottom.clone();
+            let candidate = Rc::new(Cell::new(false));
+            thread_scroller
+                .vadjustment()
+                .connect_value_changed(move |adj| {
+                    chat::update_live_edge_pin(adj, &pinned, &candidate);
+                });
+        }
 
         let thread_entry = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
@@ -174,10 +235,8 @@ impl RightPanel {
             .left_margin(8)
             .right_margin(8)
             .build();
-        let entry_frame = gtk::Frame::builder()
-            .hexpand(true)
-            .child(&thread_entry)
-            .build();
+        thread_entry.update_property(&[gtk::accessible::Property::Label("Reply")]);
+        let entry_frame = chat::build_composer_frame(&thread_entry);
         entry_frame.add_css_class("thread-composer-entry");
 
         let send = gtk::Button::builder()
@@ -302,8 +361,11 @@ impl RightPanel {
             title,
             subtitle,
             stack,
+            thread_items,
             thread_list,
-            thread_scroller,
+            thread_context,
+            showing_thread: RefCell::new(None),
+            pinned_to_bottom,
             thread_entry,
             follow,
             updating_follow,
@@ -317,6 +379,7 @@ impl RightPanel {
             on_open_post: Rc::new(on_open_post),
             on_jump: Rc::new(on_jump),
             close,
+            overlaid: Cell::new(true),
         })
     }
 
@@ -325,11 +388,44 @@ impl RightPanel {
     }
 
     pub fn set_mode(&self, mode: PanelMode) {
-        if *self.mode.borrow() != mode {
-            self.drawn.set(None);
-        }
-        self.close.set_visible(explicit_close_visible(&mode));
+        // Navigating anywhere — including re-opening the thread already on
+        // screen — is a request to see its newest reply, so the signature and
+        // the remembered thread both go. A redraw caused by an event never
+        // comes through here, which is what keeps the guard below meaningful.
+        self.drawn.set(None);
+        self.showing_thread.borrow_mut().take();
+        self.close
+            .set_visible(explicit_close_visible(&mode, self.overlaid.get()));
         *self.mode.borrow_mut() = mode;
+    }
+
+    pub fn set_overlaid(&self, overlaid: bool) {
+        self.overlaid.set(overlaid);
+        self.close
+            .set_visible(explicit_close_visible(&self.mode.borrow(), overlaid));
+    }
+
+    pub fn overlaid(&self) -> bool {
+        self.overlaid.get()
+    }
+
+    /// Puts the thread at its newest reply because *you* answered. The rule
+    /// that following the live edge is conditional is right for someone else's
+    /// reply and wrong for your own: every client shows you what you just
+    /// sent, wherever you had been reading.
+    ///
+    /// Does nothing unless the panel is showing the thread the reply lands in,
+    /// so answering in the channel composer does not move the panel.
+    pub fn follow_own_reply(&self, post: &Post) {
+        if self.mode() != PanelMode::Thread(post.thread_root().to_string()) {
+            return;
+        }
+        *self.pinned_to_bottom.borrow_mut() = true;
+        chat::scroll_list_to_newest(
+            &self.thread_list,
+            self.thread_items.n_items(),
+            "own-reply-sent",
+        );
     }
 
     /// Whether the panel already shows exactly this. Records the signature on
@@ -422,16 +518,16 @@ impl RightPanel {
                 .halign(gtk::Align::Center)
                 .margin_top(24)
                 .build();
-            spinner.start();
+            chat::start_spinner_later(&spinner, || true);
             self.search_list.append(&spinner);
             return;
         }
         if st.search_results.is_empty() {
             self.search_list.append(
                 &adw::StatusPage::builder()
-                    .icon_name("system-search-symbolic")
-                    .title("No matches")
-                    .description("Nothing here matched that search.")
+                    .icon_name("edit-find-symbolic")
+                    .title("No Results Found")
+                    .description("Try a different search")
                     .css_classes(["compact"])
                     .build(),
             );
@@ -467,7 +563,7 @@ impl RightPanel {
                 .halign(gtk::Align::Start)
                 .margin_start(10)
                 .margin_top(8)
-                .tooltip_text("Go to this message")
+                .tooltip_text("Go to Message")
                 .build();
             go.add_css_class("flat");
             go.add_css_class("thread-link");
@@ -522,7 +618,6 @@ impl RightPanel {
         }
 
         self.stack.set_visible_child_name("thread");
-        clear(&self.thread_list);
         self.title.set_text("Thread");
         self.follow.set_visible(true);
         self.subtitle.set_text(&channel_title);
@@ -532,85 +627,122 @@ impl RightPanel {
         // While the replies are in flight, show the root on its own if we
         // already hold it — the reader clicked a message they were looking at,
         // and an empty panel makes the click feel lost.
-        let fallback;
-        let feed = match st.threads.get(root_id) {
-            Some(feed) => feed,
-            None => match st.find_post(root_id) {
-                Some(root) => {
-                    fallback = ChannelFeed {
-                        posts: vec![root.clone()],
-                        ..Default::default()
-                    };
-                    &fallback
-                }
-                None => {
-                    drop(st);
-                    self.thread_list.append(
-                        &adw::StatusPage::builder()
-                            .title("Loading thread…")
-                            .vexpand(true)
-                            .build(),
-                    );
-                    return;
-                }
-            },
+        let posts = match st.threads.get(root_id) {
+            Some(feed) => Some(feed.posts.clone()),
+            None => st.find_post(root_id).map(|root| vec![root.clone()]),
         };
-        // The feed arrives sorted by `create_at` (see `ChannelFeed::from_list`,
-        // which has to sort because the thread endpoint does not). That is
-        // still not enough: two posts can share a millisecond on a busy server,
-        // and then the conversation starts with a reply. So the root goes
-        // first, always.
-        let mut posts = feed.posts.clone();
-        let root_index = posts.iter().position(|p| p.id == root_id);
-        if let Some(index) = root_index {
-            let root = posts.remove(index);
-            posts.insert(0, root);
-        }
-        let reply_count = posts.len().saturating_sub(1) as i64;
         drop(st);
 
-        let mut last_author: Option<String> = None;
-        let mut last_at: Millis = 0;
-
-        for (index, post) in posts.iter().enumerate() {
-            if post.is_deleted() {
-                continue;
+        let items = match posts {
+            None => vec![ThreadItem::Loading],
+            Some(mut posts) => {
+                // The feed arrives sorted by `create_at` (see
+                // `ChannelFeed::from_list`, which has to sort because the
+                // thread endpoint does not). That is still not enough: two
+                // posts can share a millisecond on a busy server, and then the
+                // conversation starts with a reply. So the root goes first,
+                // always.
+                if let Some(index) = posts.iter().position(|p| p.id == root_id) {
+                    let root = posts.remove(index);
+                    posts.insert(0, root);
+                }
+                build_thread_items(&posts, state)
             }
-            // A divider after the root makes the thread readable at a glance,
-            // and it is where Mattermost puts the reply count too.
-            if index == 1 && reply_count > 0 {
-                self.thread_list.append(&message::day_separator(&format!(
-                    "{reply_count} {}",
-                    message::plural(reply_count, "reply", "replies")
-                )));
-                last_author = None;
-            }
+        };
 
-            let author = state.borrow().author_name(post);
-            let grouped = index != 0
-                && last_author.as_deref() == Some(author.as_str())
-                && post.create_at - last_at < message::GROUPING_WINDOW_MS;
-
-            let row = message::build(
-                post,
-                state,
-                avatars,
-                actions,
-                RowOptions {
-                    grouped,
-                    // We are already in the thread.
-                    show_thread_footer: false,
+        // Arriving in a thread starts at its newest reply; a redraw of the one
+        // already on screen must leave the reader where they are.
+        let opening = self.showing_thread.borrow().as_deref() != Some(root_id);
+        if opening {
+            *self.pinned_to_bottom.borrow_mut() = true;
+            *self.showing_thread.borrow_mut() = Some(root_id.to_string());
+        }
+        let spliced = self.replace_thread(items, state, avatars, actions);
+        if (opening || spliced) && *self.pinned_to_bottom.borrow() {
+            chat::scroll_list_to_newest(
+                &self.thread_list,
+                self.thread_items.n_items(),
+                if opening {
+                    "thread-open"
+                } else {
+                    "thread-splice-while-pinned"
                 },
             );
-            self.thread_list.append(&row);
-            last_author = Some(author);
-            last_at = post.create_at;
         }
+    }
 
-        let adjustment = self.thread_scroller.vadjustment();
-        glib::idle_add_local_once(move || {
-            adjustment.set_value(adjustment.upper() - adjustment.page_size());
+    /// Splices in only the rows that actually differ. An arriving reply then
+    /// costs two rows instead of a teardown and rebuild of every row above it,
+    /// and — as in the channel feed — GtkListView keeps its scroll anchor
+    /// across the update. Returns whether anything moved, which doubles as the
+    /// answer to "was this redraw about this thread at all".
+    ///
+    /// The head (the root, then its "N replies" divider) is diffed apart from
+    /// the replies on purpose. That divider's count changes with every reply
+    /// that arrives, so a single common-prefix scan would stop dead on it while
+    /// the common-suffix scan stopped dead on the new last reply — and the one
+    /// window between them is the whole thread. The rebuild this exists to
+    /// avoid, reintroduced by the one row that always changes.
+    fn replace_thread(
+        &self,
+        items: Vec<ThreadItem>,
+        state: &SharedState,
+        avatars: &Avatars,
+        actions: &MessageActions,
+    ) -> bool {
+        *self.thread_context.borrow_mut() = Some(RenderContext {
+            state: state.clone(),
+            avatars: avatars.clone(),
+            actions: actions.clone(),
         });
+
+        let old: Vec<ThreadItem> = (0..self.thread_items.n_items())
+            .filter_map(|position| thread_item(&self.thread_items, position))
+            .collect();
+        let old_head = head_rows(&old);
+        let new_head = head_rows(&items);
+        // Head first, so the replies below it are offset by the head length
+        // this call has just written.
+        let mut moved = self.splice_region(0, &old[..old_head], &items[..new_head]);
+        moved |= self.splice_region(new_head as u32, &old[old_head..], &items[new_head..]);
+        moved
+    }
+
+    /// Replaces the one window of `region` that changed, `offset` rows into the
+    /// model.
+    fn splice_region(&self, offset: u32, old: &[ThreadItem], new: &[ThreadItem]) -> bool {
+        let old_marks: Vec<u64> = old.iter().map(ThreadItem::fingerprint).collect();
+        let new_marks: Vec<u64> = new.iter().map(ThreadItem::fingerprint).collect();
+        let (start, removed, end) = chat::splice_window(&old_marks, &new_marks);
+        if removed == 0 && start == end {
+            return false;
+        }
+        let additions: Vec<glib::BoxedAnyObject> = new[start..end]
+            .iter()
+            .cloned()
+            .map(glib::BoxedAnyObject::new)
+            .collect();
+        if chat::scroll_trace_enabled() {
+            let adjustment = self.thread_list.vadjustment();
+            tracing::info!(
+                target: "matras::scroll",
+                event = "thread-splice",
+                offset,
+                old_rows = old.len(),
+                new_rows = new.len(),
+                prefix = start,
+                removed,
+                added = additions.len(),
+                pinned = *self.pinned_to_bottom.borrow(),
+                value = adjustment.as_ref().map(gtk::Adjustment::value),
+                upper = adjustment.as_ref().map(gtk::Adjustment::upper),
+                page_size = adjustment.as_ref().map(gtk::Adjustment::page_size),
+                "scroll trace"
+            );
+        }
+        self.thread_items
+            .splice(offset + start as u32, removed as u32, &additions);
+        true
     }
 
     fn render_inbox(&self, state: &SharedState, avatars: &Avatars) {
@@ -649,18 +781,21 @@ impl RightPanel {
         self.follow.set_visible(false);
         self.title.set_text("Inbox");
         self.subtitle.set_visible(false);
-        clear(&self.mentions_list);
-        clear(&self.threads_list);
-        clear(&self.saved_list);
+        self.mentions_list.remove_all();
+        self.threads_list.remove_all();
+        self.saved_list.remove_all();
 
         let st = state.borrow();
 
         if st.mentions.is_empty() {
-            self.mentions_list.append(&empty_state(
-                "mail-unread-symbolic",
-                "No recent mentions",
-                "Messages that name you show up here.",
-            ));
+            add_placeholder(
+                &self.mentions_list,
+                &empty_state(
+                    "mail-unread-symbolic",
+                    "No Recent Mentions",
+                    "Messages that name you show up here",
+                ),
+            );
         }
         for post in &st.mentions {
             let channel = st
@@ -682,7 +817,7 @@ impl RightPanel {
             let open = self.on_open_post.clone();
             let jump = self.on_jump.clone();
             let post_id = post.id.clone();
-            row.connect_clicked(move |_| {
+            add_row(&self.mentions_list, &row, move || {
                 if is_reply {
                     open(channel_id.clone(), root_id.clone());
                 } else {
@@ -691,7 +826,6 @@ impl RightPanel {
                     jump(channel_id.clone(), post_id.clone());
                 }
             });
-            self.mentions_list.append(&row);
         }
 
         // Saved posts: the ones you flagged, newest first. They are held as a
@@ -708,11 +842,14 @@ impl RightPanel {
         saved.dedup_by_key(|p| p.id.clone());
 
         if saved.is_empty() {
-            self.saved_list.append(&empty_state(
-                "starred-symbolic",
-                "Nothing saved",
-                "Save a message from its menu and it waits here.",
-            ));
+            add_placeholder(
+                &self.saved_list,
+                &empty_state(
+                    "starred-symbolic",
+                    "No Saved Messages",
+                    "Save a message from its menu and it waits here",
+                ),
+            );
         }
         for post in saved {
             let channel = st
@@ -734,22 +871,24 @@ impl RightPanel {
             let open = self.on_open_post.clone();
             let jump = self.on_jump.clone();
             let post_id = post.id.clone();
-            row.connect_clicked(move |_| {
+            add_row(&self.saved_list, &row, move || {
                 if is_reply {
                     open(channel_id.clone(), root_id.clone());
                 } else {
                     jump(channel_id.clone(), post_id.clone());
                 }
             });
-            self.saved_list.append(&row);
         }
 
         if st.thread_inbox.is_empty() {
-            self.threads_list.append(&empty_state(
-                "chat-message-new-symbolic",
-                "No threads yet",
-                "Threads you follow appear here.",
-            ));
+            add_placeholder(
+                &self.threads_list,
+                &empty_state(
+                    "chat-message-new-symbolic",
+                    "No Threads Yet",
+                    "Threads you follow appear here",
+                ),
+            );
         }
         for thread in &st.thread_inbox {
             let author = st.author_name(&thread.post);
@@ -772,8 +911,7 @@ impl RightPanel {
             );
             let root_id = thread.id.clone();
             let open = self.on_open_thread.clone();
-            row.connect_clicked(move |_| open(root_id.clone()));
-            self.threads_list.append(&row);
+            add_row(&self.threads_list, &row, move || open(root_id.clone()));
         }
     }
 
@@ -781,6 +919,136 @@ impl RightPanel {
     pub fn show_threads_tab(&self) {
         self.inbox_stack.set_visible_child_name("threads");
     }
+}
+
+/// One row of a thread, as data. `GtkListView` turns only the visible
+/// screenful into widgets and recycles them while scrolling; the panel used to
+/// build a message widget tree per reply before it drew anything, which at
+/// ~1.6 ms a row is half a second of frozen main thread on a 300-reply thread.
+#[derive(Clone)]
+enum ThreadItem {
+    /// We do not hold the root yet, let alone the replies.
+    Loading,
+    /// The "N replies" divider that separates the root from its replies.
+    Divider(String),
+    Post {
+        post: Rc<Post>,
+        grouped: bool,
+        /// Computed once while the item is built, so diffing compares integers
+        /// instead of re-serialising every post once per comparison.
+        revision: u64,
+    },
+}
+
+impl ThreadItem {
+    fn fingerprint(&self) -> u64 {
+        let mut hash = DefaultHasher::new();
+        match self {
+            ThreadItem::Loading => 0u8.hash(&mut hash),
+            ThreadItem::Divider(text) => {
+                1u8.hash(&mut hash);
+                text.hash(&mut hash);
+            }
+            ThreadItem::Post {
+                post,
+                grouped,
+                revision,
+            } => {
+                2u8.hash(&mut hash);
+                post.id.hash(&mut hash);
+                grouped.hash(&mut hash);
+                revision.hash(&mut hash);
+            }
+        }
+        hash.finish()
+    }
+}
+
+/// How many rows sit above the replies: the root post, and the "N replies"
+/// divider once there is one.
+fn head_rows(items: &[ThreadItem]) -> usize {
+    items
+        .iter()
+        .position(|item| matches!(item, ThreadItem::Divider(_)))
+        .map_or_else(|| items.len().min(1), |at| at + 1)
+}
+
+fn thread_item(store: &gtk::gio::ListStore, position: u32) -> Option<ThreadItem> {
+    store
+        .item(position)?
+        .downcast::<glib::BoxedAnyObject>()
+        .ok()
+        .map(|boxed| boxed.borrow::<ThreadItem>().clone())
+}
+
+fn render_thread_item(item: &ThreadItem, context: &RenderContext) -> gtk::Widget {
+    match item {
+        ThreadItem::Loading => {
+            let spinner = gtk::Spinner::builder()
+                .width_request(32)
+                .height_request(32)
+                .halign(gtk::Align::Center)
+                .build();
+            // Dropped with the row when the thread arrives first.
+            chat::start_spinner_later(&spinner, || true);
+            adw::StatusPage::builder()
+                .title("Loading Thread…")
+                .child(&spinner)
+                .vexpand(true)
+                .build()
+                .upcast()
+        }
+        ThreadItem::Divider(text) => message::day_separator(text),
+        ThreadItem::Post { post, grouped, .. } => message::build(
+            post,
+            &context.state,
+            &context.avatars,
+            &context.actions,
+            RowOptions {
+                grouped: *grouped,
+                // We are already in the thread.
+                show_thread_footer: false,
+            },
+        ),
+    }
+}
+
+/// Turns a thread into rows. Author grouping has to be settled here: in a
+/// virtual list there is no neighbouring widget to look at when a row is built,
+/// because the neighbour may not exist yet.
+fn build_thread_items(posts: &[Post], state: &SharedState) -> Vec<ThreadItem> {
+    let reply_count = posts.len().saturating_sub(1) as i64;
+    let mut items = Vec::with_capacity(posts.len() + 1);
+    let mut last_author: Option<String> = None;
+    let mut last_at: Millis = 0;
+
+    for (index, post) in posts.iter().enumerate() {
+        if post.is_deleted() {
+            continue;
+        }
+        // A divider after the root makes the thread readable at a glance, and
+        // it is where Mattermost puts the reply count too.
+        if index == 1 && reply_count > 0 {
+            items.push(ThreadItem::Divider(format!(
+                "{reply_count} {}",
+                message::plural(reply_count, "reply", "replies")
+            )));
+            last_author = None;
+        }
+
+        let author = state.borrow().author_name(post);
+        let grouped = index != 0
+            && last_author.as_deref() == Some(author.as_str())
+            && post.create_at - last_at < message::GROUPING_WINDOW_MS;
+        items.push(ThreadItem::Post {
+            post: Rc::new(post.clone()),
+            grouped,
+            revision: post_revision(post, state),
+        });
+        last_author = Some(author);
+        last_at = post.create_at;
+    }
+    items
 }
 
 fn inbox_row(
@@ -791,7 +1059,7 @@ fn inbox_row(
     message: &str,
     at: Millis,
     counts: Option<(i64, i64, i64)>,
-) -> gtk::Button {
+) -> gtk::Box {
     let avatar = adw::Avatar::builder()
         .size(32)
         .valign(gtk::Align::Start)
@@ -818,6 +1086,8 @@ fn inbox_row(
 
     let when = gtk::Label::new(Some(&message::format_relative(at)));
     when.add_css_class("message-timestamp");
+    when.add_css_class("dim-label");
+    when.add_css_class("numeric");
     heading.append(&when);
 
     let preview = gtk::Label::builder()
@@ -847,6 +1117,8 @@ fn inbox_row(
             message::plural(replies, "reply", "replies")
         )));
         count.add_css_class("message-timestamp");
+        count.add_css_class("dim-label");
+        count.add_css_class("numeric");
         footer.append(&count);
 
         if unread_mentions > 0 {
@@ -873,28 +1145,59 @@ fn inbox_row(
         .build();
     row_box.append(&avatar);
     row_box.append(&body);
-
-    // A button rather than a list row: the whole entry is one target, and
-    // wiring the click per row is simpler than fishing data back out of a
-    // ListBox selection.
-    let button = gtk::Button::builder().child(&row_box).build();
-    button.add_css_class("flat");
-    button.add_css_class("inbox-row");
-    button
+    row_box
 }
 
-fn list_box() -> gtk::Box {
-    gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(2)
+/// The follow toggle says what pressing it will do.
+fn follow_tooltip(following: bool) -> &'static str {
+    if following {
+        "Unfollow Thread"
+    } else {
+        "Follow Thread"
+    }
+}
+
+/// What a row does when activated, kept on the row itself.
+type RowActivate = Rc<dyn Fn()>;
+
+/// A navigation-sidebar list: rows are one target each, arrow keys move
+/// between them and Enter or a click opens the entry.
+fn list_box() -> gtk::ListBox {
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
         .margin_top(6)
         .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
-        .build()
+        .build();
+    list.add_css_class("navigation-sidebar");
+    list.connect_row_activated(|_, row| {
+        // SAFETY: only `add_row` stores this key, always as a `RowActivate`.
+        if let Some(activate) = unsafe { row.data::<RowActivate>("activate") } {
+            let activate = unsafe { activate.as_ref() }.clone();
+            activate();
+        }
+    });
+    list
 }
 
-fn scroller(child: &gtk::Box) -> gtk::ScrolledWindow {
+fn add_row(list: &gtk::ListBox, child: &gtk::Box, on_activate: impl Fn() + 'static) {
+    let row = gtk::ListBoxRow::builder().child(child).build();
+    let activate: RowActivate = Rc::new(on_activate);
+    unsafe { row.set_data("activate", activate) };
+    list.append(&row);
+}
+
+/// An empty state inside a list: shown, but not a row to land on.
+fn add_placeholder(list: &gtk::ListBox, child: &gtk::Widget) {
+    let row = gtk::ListBoxRow::builder()
+        .child(child)
+        .activatable(false)
+        .selectable(false)
+        .focusable(false)
+        .build();
+    list.append(&row);
+}
+
+fn scroller(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
@@ -972,28 +1275,40 @@ mod inbox_close_tests {
 
     #[test]
     fn the_inbox_uses_only_the_window_close_control() {
-        assert!(!explicit_close_visible(&PanelMode::Inbox));
+        assert!(!explicit_close_visible(&PanelMode::Inbox, true));
     }
 
     #[test]
-    fn a_thread_uses_only_the_window_close_control() {
-        assert!(!explicit_close_visible(&PanelMode::Thread("post".into())));
+    fn an_overlaid_thread_uses_only_the_window_close_control() {
+        assert!(!explicit_close_visible(
+            &PanelMode::Thread("post".into()),
+            true
+        ));
+    }
+
+    #[test]
+    fn a_thread_column_keeps_its_own_close_and_leaves_the_window_button_alone() {
+        let thread = PanelMode::Thread("post".into());
+        assert!(explicit_close_visible(&thread, false));
+        assert!(!window_close_dismisses_panel(&thread, false));
     }
 
     #[test]
     fn a_window_close_dismisses_an_open_inbox() {
-        assert!(window_close_dismisses_panel(&PanelMode::Inbox));
-        assert!(window_close_dismisses_panel(&PanelMode::Thread(
-            "post".into()
-        )));
+        assert!(window_close_dismisses_panel(&PanelMode::Inbox, true));
+        assert!(window_close_dismisses_panel(
+            &PanelMode::Thread("post".into()),
+            true
+        ));
     }
 
     #[test]
     fn closing_another_panel_is_left_to_window_background_mode() {
-        assert!(!window_close_dismisses_panel(&PanelMode::Hidden));
-        assert!(!window_close_dismisses_panel(&PanelMode::Search(
-            "post".into()
-        )));
+        assert!(!window_close_dismisses_panel(&PanelMode::Hidden, true));
+        assert!(!window_close_dismisses_panel(
+            &PanelMode::Search("post".into()),
+            true
+        ));
     }
 }
 
@@ -1028,6 +1343,7 @@ fn empty_state(icon: &str, title: &str, description: &str) -> gtk::Widget {
         .title(title)
         .description(description)
         .vexpand(true)
+        .css_classes(["compact"])
         .build()
         .upcast()
 }

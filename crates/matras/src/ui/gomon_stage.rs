@@ -790,33 +790,33 @@ mod tests {
     /// display (headless mutter will do); without one it says so and passes.
     #[test]
     fn clicking_a_tile_pins_and_unpins_it() {
-        if gtk::init().is_err() {
+        let ran = crate::gtk_test::run(|| {
+            let stage = CallStage::new(|_| {});
+            let client = mattermost_api::Client::new("https://demo.invalid").unwrap();
+            let avatars = Avatars::new(client);
+            let view = StageView {
+                tiles: vec![
+                    tile("local:camera", true, false, false),
+                    tile("a:camera", false, false, true),
+                    tile("b:camera", false, false, false),
+                ],
+                ..Default::default()
+            };
+            stage.update(view, &avatars);
+            assert!(!stage.spotlit(), "three cameras, no screen: a grid");
+
+            stage.toggle_pin("b:camera");
+            assert_eq!(stage.pinned.borrow().as_deref(), Some("b:camera"));
+            assert!(stage.spotlit());
+            assert!(stage.spotlight.first_child().is_some());
+
+            stage.toggle_pin("b:camera");
+            assert_eq!(stage.pinned.borrow().as_deref(), None);
+            assert!(!stage.spotlit());
+        });
+        if !ran {
             eprintln!("no display: tile click test skipped");
-            return;
         }
-        let _ = adw::init();
-        let stage = CallStage::new(|_| {});
-        let client = mattermost_api::Client::new("https://demo.invalid").unwrap();
-        let avatars = Avatars::new(client);
-        let view = StageView {
-            tiles: vec![
-                tile("local:camera", true, false, false),
-                tile("a:camera", false, false, true),
-                tile("b:camera", false, false, false),
-            ],
-            ..Default::default()
-        };
-        stage.update(view, &avatars);
-        assert!(!stage.spotlit(), "three cameras, no screen: a grid");
-
-        stage.toggle_pin("b:camera");
-        assert_eq!(stage.pinned.borrow().as_deref(), Some("b:camera"));
-        assert!(stage.spotlit());
-        assert!(stage.spotlight.first_child().is_some());
-
-        stage.toggle_pin("b:camera");
-        assert_eq!(stage.pinned.borrow().as_deref(), None);
-        assert!(!stage.spotlit());
     }
 
     #[test]

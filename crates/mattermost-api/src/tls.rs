@@ -13,6 +13,10 @@
 
 use std::sync::Arc;
 
+/// Re-exported so a crate opening its own websocket gets the same TLS roots
+/// without repeating the per-platform feature split.
+pub use tokio_tungstenite;
+
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};

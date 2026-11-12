@@ -253,7 +253,12 @@ impl Event {
             },
             "posted" => match Posted::parse(d) {
                 Some(p) => Event::Posted(p),
-                None => Event::other(frame),
+                None => {
+                    tracing::warn!(
+                        "a posted event did not parse; the message waits for the next fetch"
+                    );
+                    Event::other(frame)
+                }
             },
             // A scheduled post was created, sent or cancelled somewhere, and
             // a bookmark likewise. Neither carries a usable delta for us, so
@@ -493,6 +498,20 @@ mod tests {
         match Event::from_frame(&frame) {
             Event::UserUpdated(u) => assert_eq!(u.username, "bob"),
             other => panic!("expected UserUpdated, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn status_change_reads_status_and_user_from_data() {
+        let raw = r#"{"event":"status_change","data":{"status":"away","user_id":"u1"},
+                      "broadcast":{"user_id":"u1"},"seq":3}"#;
+        let frame: WsFrame = serde_json::from_str(raw).unwrap();
+        match Event::from_frame(&frame) {
+            Event::StatusChange { user_id, status } => {
+                assert_eq!(user_id, "u1");
+                assert_eq!(status, "away");
+            }
+            other => panic!("expected StatusChange, got {other:?}"),
         }
     }
 

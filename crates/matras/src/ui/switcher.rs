@@ -22,24 +22,46 @@ pub enum Target {
     User(String),
 }
 
+/// What a row leads with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Icon {
+    Symbolic(String),
+    /// A character in place of an icon: the `#` the sidebar draws.
+    Glyph(String),
+    /// A person's face: user id and the name for the initials.
+    Person(String, String),
+}
+
+/// One result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub target: Target,
+    pub title: String,
+    pub subtitle: String,
+    pub icon: Icon,
+}
+
 /// The window outlives this call; the handle is how results get in.
 pub struct Switcher {
+    search: gtk::SearchEntry,
     list: gtk::ListBox,
     /// One per row, in row order — a row's index is its target's index.
     targets: Rc<RefCell<Vec<Target>>>,
+    avatars: crate::avatars::Avatars,
 }
 
 impl Switcher {
     /// `on_search` fires as the user types (already the trimmed term).
     /// `on_pick` fires with the chosen target and the window closes itself.
     pub fn present(
-        parent: &impl IsA<gtk::Window>,
+        parent: &impl IsA<gtk::Widget>,
+        avatars: &crate::avatars::Avatars,
         on_search: impl Fn(String) + 'static,
         on_pick: impl Fn(Target) + 'static,
     ) -> Self {
         let search = gtk::SearchEntry::builder()
             .placeholder_text("Jump to a channel or person")
-            .width_request(360)
+            .hexpand(true)
             .build();
         let on_search = Rc::new(on_search);
         search.connect_search_changed({
@@ -47,17 +69,10 @@ impl Switcher {
             move |entry| on_search(entry.text().trim().to_string())
         });
 
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::Single)
-            .valign(gtk::Align::Start)
-            .build();
-        list.add_css_class("boxed-list");
-        let empty = gtk::Label::builder()
-            .label("No matches")
-            .margin_top(24)
-            .build();
-        empty.add_css_class("dim-label");
-        list.set_placeholder(Some(&empty));
+        // A spinner until the first answer, then "No Matches" when there is
+        // none (see `set_results`).
+        let list = super::dialogs::loading_list();
+        list.set_selection_mode(gtk::SelectionMode::Single);
 
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -73,14 +88,12 @@ impl Switcher {
         view.add_top_bar(&adw::HeaderBar::builder().title_widget(&search).build());
         view.set_content(Some(&scroller));
 
-        let window = adw::Window::builder()
-            .title("Quick switcher")
-            .default_width(560)
-            .default_height(420)
-            .modal(true)
+        let window = adw::Dialog::builder()
+            .title("Jump To")
+            .content_width(560)
+            .content_height(420)
+            .child(&view)
             .build();
-        window.set_transient_for(Some(parent));
-        window.set_content(Some(&view));
 
         let targets: Rc<RefCell<Vec<Target>>> = Rc::default();
 
@@ -105,6 +118,17 @@ impl Switcher {
             let pick = pick.clone();
             move |_, row| pick(row)
         });
+        // Enter in the entry is the entry's `activate`: GtkText takes the key
+        // before any controller on the entry hears it.
+        search.connect_activate({
+            let list = list.clone();
+            let pick = pick.clone();
+            move |_| {
+                if let Some(row) = list.selected_row() {
+                    pick(&row);
+                }
+            }
+        });
 
         let keys = gtk::EventControllerKey::new();
         keys.connect_key_pressed({
@@ -116,11 +140,6 @@ impl Switcher {
                 match key {
                     Key::Up | Key::KP_Up => step(&list, &scroller, &targets.borrow(), -1),
                     Key::Down | Key::KP_Down => step(&list, &scroller, &targets.borrow(), 1),
-                    Key::Return | Key::KP_Enter => {
-                        if let Some(row) = list.selected_row() {
-                            pick(&row);
-                        }
-                    }
                     Key::Escape => {
                         if let Some(window) = closing.upgrade() {
                             window.close();
@@ -135,39 +154,96 @@ impl Switcher {
         });
         search.add_controller(keys);
 
-        window.present();
+        window.present(Some(parent));
         search.grab_focus();
-        // Ask once on open: the recent conversations are worth showing before
-        // anyone types, and an empty window looks broken.
-        on_search(String::new());
-
-        Switcher { list, targets }
+        Switcher {
+            search,
+            list,
+            targets,
+            avatars: avatars.clone(),
+        }
     }
 
-    /// Results: (target, primary label, secondary label, icon name).
-    pub fn set_results(&self, items: Vec<(Target, String, String, String)>) {
-        while let Some(child) = self.list.first_child() {
-            self.list.remove(&child);
-        }
+    /// Asks for results for whatever is in the entry. The caller does this
+    /// once it holds the handle, so the first answer has somewhere to go: the
+    /// recent conversations are worth showing before anyone types, and a
+    /// spinner that waits for a keystroke looks broken.
+    pub fn search(&self) {
+        self.search.emit_by_name::<()>("search-changed", &[]);
+    }
 
+    /// Types `term` into the entry, as a person would.
+    pub fn set_text(&self, term: &str) {
+        self.search.set_text(term);
+    }
+
+    /// Enter, as the entry reports it. For the demo hook.
+    pub fn press_enter(&self) {
+        self.search.emit_activate();
+    }
+
+    /// A click on the row at `index`, as the row reports it. For the demo hook.
+    pub fn click_row(&self, index: i32) {
+        if let Some(row) = self.list.row_at_index(index) {
+            row.emit_activate();
+        }
+    }
+
+    /// Replaces the results. The selection stays on the same target when it
+    /// is still there — people arrive a moment after the channels, and the
+    /// row someone had arrowed to must not jump back to the top under them.
+    pub fn set_results(&self, items: Vec<Item>) {
+        let selected = self
+            .list
+            .selected_row()
+            .and_then(|row| self.targets.borrow().get(row.index() as usize).cloned());
+        super::dialogs::reset_list(&self.list, "system-search-symbolic", "No Matches");
         let mut targets = self.targets.borrow_mut();
         targets.clear();
-        for (target, primary, secondary, icon) in items {
+        for item in items {
             // AdwActionRow reads both as Pango markup, and channel and user
             // names are free text — one ampersand would otherwise blank the row.
             let row = adw::ActionRow::builder()
-                .title(glib::markup_escape_text(&primary))
-                .subtitle(glib::markup_escape_text(&secondary))
+                .title(glib::markup_escape_text(&item.title))
+                .subtitle(glib::markup_escape_text(&item.subtitle))
+                // An ActionRow is inert by default, and an inert row never
+                // emits `row-activated`: the click went nowhere.
+                .activatable(true)
                 .build();
-            row.add_prefix(&gtk::Image::from_icon_name(&icon));
+            let prefix: gtk::Widget = match &item.icon {
+                Icon::Symbolic(name) => {
+                    let image = gtk::Image::from_icon_name(name);
+                    image.set_pixel_size(16);
+                    // As wide as an avatar, so every title starts in one column.
+                    image.set_width_request(32);
+                    image.upcast()
+                }
+                Icon::Glyph(text) => {
+                    let label = gtk::Label::new(Some(text));
+                    label.add_css_class("title-4");
+                    label.add_css_class("dim-label");
+                    label.set_width_request(32);
+                    label.upcast()
+                }
+                Icon::Person(user_id, name) => {
+                    let avatar = adw::Avatar::new(32, Some(name), true);
+                    self.avatars.apply(&avatar, user_id, name);
+                    avatar.upcast()
+                }
+            };
+            row.add_prefix(&prefix);
             self.list.append(&row);
-            targets.push(target);
+            targets.push(item.target);
         }
+        let keep = selected
+            .and_then(|target| targets.iter().position(|t| *t == target))
+            .unwrap_or(0);
         drop(targets);
 
         // Something is always selected, so Enter answers with the best match
         // straight after typing, without a press spent picking a start.
-        self.list.select_row(self.list.row_at_index(0).as_ref());
+        self.list
+            .select_row(self.list.row_at_index(keep as i32).as_ref());
     }
 }
 

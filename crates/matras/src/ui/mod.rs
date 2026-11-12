@@ -25,7 +25,7 @@ mod gomon_stage;
 mod interactive;
 mod lightbox;
 mod login;
-mod media;
+pub(crate) mod media;
 mod message;
 mod notify;
 mod profile;
@@ -214,6 +214,47 @@ mod plural_tests {
 }
 
 #[cfg(test)]
+mod switch_tests {
+    use super::{switch_items, switcher::Target};
+
+    fn targets(term: &str) -> Vec<Target> {
+        let state = crate::demo::state();
+        let st = state.borrow();
+        switch_items(&st, term)
+            .into_iter()
+            .map(|i| i.target)
+            .collect()
+    }
+
+    #[test]
+    fn a_person_with_a_conversation_is_that_conversation() {
+        // Lena has a DM: one row for her, and it opens the DM.
+        let found = targets("lena");
+        assert_eq!(found.first(), Some(&Target::Channel("c-dm-lena".into())));
+        assert!(!found.contains(&Target::User("u-lena".into())));
+    }
+
+    #[test]
+    fn a_person_without_one_is_offered_by_surname_too() {
+        assert_eq!(targets("oka").first(), Some(&Target::User("u-sara".into())));
+    }
+
+    #[test]
+    fn a_word_start_beats_a_match_inside_a_word() {
+        // "dev" starts "Development"; nothing else starts a word with it.
+        assert_eq!(
+            targets("dev").first(),
+            Some(&Target::Channel("c-dev".into()))
+        );
+    }
+
+    #[test]
+    fn nothing_typed_offers_no_strangers() {
+        assert!(targets("").iter().all(|t| matches!(t, Target::Channel(_))));
+    }
+}
+
+#[cfg(test)]
 mod mention_tests {
     use super::{local_mentions, mentioned_names, COMPLETIONS};
     use mattermost_api::models::User;
@@ -332,6 +373,113 @@ fn channel_icon_name(channel: &Channel) -> String {
     .to_string()
 }
 
+/// What the quick switcher offers for `term`: channels and conversations,
+/// then people there is no conversation with yet.
+///
+/// Nothing typed lists the latest conversations, which is where one is most
+/// likely going. Typed, a name that starts with the term beats one that only
+/// contains it, and recency breaks the tie.
+fn switch_items(st: &AppState, term: &str) -> Vec<switcher::Item> {
+    let term = term.trim().to_lowercase();
+    let display = st.teammate_name_display().to_string();
+    // 0 for a match at the start of any word, 1 inside one, None for none.
+    let rank = |names: &[&str]| -> Option<u8> {
+        if term.is_empty() {
+            return Some(0);
+        }
+        names
+            .iter()
+            .filter_map(|name| {
+                let name = name.to_lowercase();
+                if name.starts_with(&term)
+                    || name
+                        .split(|c: char| !c.is_alphanumeric())
+                        .any(|word| word.starts_with(&term))
+                {
+                    Some(0)
+                } else {
+                    name.contains(&term).then_some(1)
+                }
+            })
+            .min()
+    };
+
+    let mut talked_to = std::collections::HashSet::new();
+    let mut ranked: Vec<(u8, i64, switcher::Item)> = Vec::new();
+    for channel in st.channels.values().filter(|c| c.delete_at == 0) {
+        let title = st.channel_title(channel);
+        let partner = channel
+            .dm_teammate_id(&st.me.id)
+            .and_then(|id| st.users.get(id));
+        let username = partner.map(|u| u.username.as_str()).unwrap_or_default();
+        let Some(r) = rank(&[&title, username, &channel.name]) else {
+            continue;
+        };
+        let (icon, subtitle) = match partner {
+            Some(user) => {
+                talked_to.insert(user.id.clone());
+                (
+                    switcher::Icon::Person(user.id.clone(), title.clone()),
+                    format!("@{}", user.username),
+                )
+            }
+            None => (
+                match channel.r#type {
+                    ChannelType::Open => switcher::Icon::Glyph("#".into()),
+                    _ => switcher::Icon::Symbolic(channel_icon_name(channel)),
+                },
+                match channel.r#type {
+                    ChannelType::Open => "Channel".to_string(),
+                    ChannelType::Private => "Private channel".to_string(),
+                    _ => "Group message".to_string(),
+                },
+            ),
+        };
+        ranked.push((
+            r,
+            channel.last_post_at,
+            switcher::Item {
+                target: switcher::Target::Channel(channel.id.clone()),
+                title,
+                subtitle,
+                icon,
+            },
+        ));
+    }
+    if !term.is_empty() {
+        for user in st.users.values() {
+            if user.id == st.me.id || user.delete_at != 0 || talked_to.contains(&user.id) {
+                continue;
+            }
+            let name = user.display_name(&display);
+            let full = format!("{} {}", user.first_name, user.last_name);
+            let Some(r) = rank(&[&name, &user.username, &full, &user.nickname]) else {
+                continue;
+            };
+            ranked.push((
+                r,
+                0,
+                switcher::Item {
+                    target: switcher::Target::User(user.id.clone()),
+                    icon: switcher::Icon::Person(user.id.clone(), name.clone()),
+                    title: name,
+                    subtitle: format!("@{}", user.username),
+                },
+            ));
+        }
+    }
+    ranked.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(b.1.cmp(&a.1))
+            .then(a.2.title.cmp(&b.2.title))
+    });
+    ranked
+        .into_iter()
+        .take(QUICK_SWITCH_ROWS)
+        .map(|(_, _, item)| item)
+        .collect()
+}
+
 /// A server URL with the scheme stripped, which is how people say it.
 fn pretty_server(url: &str) -> String {
     url.trim_start_matches("https://")
@@ -345,7 +493,7 @@ fn pretty_server(url: &str) -> String {
 enum MenuAction {
     NewChannel,
     BrowseChannels,
-    AccountNotifications,
+    Preferences,
     EditProfile,
     CustomStatus,
     QuickSwitch,
@@ -366,7 +514,6 @@ enum MenuAction {
     ChannelNotifications,
     LeaveChannel,
     PinnedPosts,
-    Storage,
 }
 
 /// How many rows the quick switcher offers per source. Long enough to find
@@ -460,6 +607,24 @@ enum Action {
     FollowThread(bool),
 }
 
+/// A toast showing `message` as text. `AdwToast` reads its title as Pango
+/// markup by default, so an `&` or `<` in an error would blank the toast.
+fn plain_toast(message: &str) -> adw::Toast {
+    adw::Toast::builder()
+        .title(message.trim_end_matches('.'))
+        .use_markup(false)
+        .build()
+}
+
+/// What went wrong, for a person: server and network failures in words, and
+/// anything we have no wording for as its own text.
+fn human_error(error: &(dyn std::error::Error + 'static)) -> String {
+    match error.downcast_ref::<mattermost_api::Error>() {
+        Some(e) => login::describe_failure(e),
+        None => error.to_string(),
+    }
+}
+
 pub fn build_window(app: &adw::Application) {
     // `MATRAS_SIZE=400x800` opens at a phone-sized window, which is the only
     // practical way to look at the collapsed layout without a phone.
@@ -477,12 +642,13 @@ pub fn build_window(app: &adw::Application) {
         .default_width(width)
         .default_height(height)
         .width_request(360)
-        .height_request(400)
+        .height_request(294)
         .build();
 
     // Closing uses the same close-request path as the titlebar button; Ctrl+Q
     // remains the separate application-wide quit action.
     shortcuts::install_window_close_shortcut(app, &window);
+    shortcuts::install_help_overlay(app, &window);
 
     let toast_overlay = adw::ToastOverlay::new();
     window.set_content(Some(&toast_overlay));
@@ -528,7 +694,10 @@ pub fn build_window(app: &adw::Application) {
                 },
                 move |result| match result {
                     Ok((client, me)) => start_session(&window_, &toasts, client, me),
-                    Err(e) => toasts.add_toast(adw::Toast::new(&format!("Sign-in failed: {e}"))),
+                    Err(e) => toasts.add_toast(plain_toast(&format!(
+                        "Sign-in failed: {}",
+                        login::describe(&e)
+                    ))),
                 },
             );
             window.present();
@@ -686,7 +855,9 @@ pub fn start_demo(window: &adw::ApplicationWindow, toasts: &adw::ToastOverlay) {
         if let Some(path) = std::env::var_os("MATRAS_DEMO_VIDEO_POSTER") {
             let file = gtk::gio::File::for_path(path);
             match gtk::gdk::Texture::from_file(&file) {
-                Ok(texture) => ui.avatars.remember_poster("f-demo-video", texture),
+                Ok(texture) => ui
+                    .avatars
+                    .remember_poster("f-demo-video", texture, 42_000_000),
                 Err(error) => tracing::warn!("could not load demo video poster: {error}"),
             }
         }
@@ -735,6 +906,25 @@ pub fn start_demo(window: &adw::ApplicationWindow, toasts: &adw::ToastOverlay) {
     }
     if std::env::var_os("MATRAS_DEMO_INCOMING").is_some() {
         ui.show_incoming("inv-demo".into(), "c-dm-lena".into(), "Lena Petrova".into());
+    }
+    if let Some(term) = std::env::var_os("MATRAS_DEMO_QUICK_SWITCH") {
+        let switcher = ui.quick_switch();
+        if !term.is_empty() {
+            switcher.set_text(&term.to_string_lossy());
+        }
+        // Then pick the first result, by Enter or by a click on it.
+        if let Some(how) = std::env::var_os("MATRAS_DEMO_QUICK_SWITCH_PICK") {
+            glib::timeout_add_local_once(std::time::Duration::from_millis(400), move || {
+                if how == "click" {
+                    switcher.click_row(0);
+                } else {
+                    switcher.press_enter();
+                }
+            });
+        }
+    }
+    if std::env::var_os("MATRAS_DEMO_DIALOG").is_some() {
+        interactive::present(window, &crate::demo::interactive_dialog(), |_| {}, || {});
     }
     if std::env::var_os("MATRAS_DEMO_CALL").is_some() {
         ui.dock.show_demo_preview(true);
@@ -1077,7 +1267,7 @@ fn build_session_ui(
     // the sidebar one — only the last matching breakpoint is ever applied.
     let bin = adw::BreakpointBin::builder()
         .width_request(360)
-        .height_request(400)
+        .height_request(294)
         .child(&video_overlay)
         .build();
     toasts.set_child(Some(&bin));
@@ -1113,7 +1303,9 @@ fn build_session_ui(
         store: RefCell::new(None),
         typing_sent_recently: std::cell::Cell::new(false),
         completion_generation: std::cell::Cell::new(0),
-        avatar_redraw_pending: std::cell::Cell::new(false),
+        avatar_redraw_pending: RefCell::default(),
+        uploads_in_flight: std::cell::Cell::new(0),
+        send_after_upload: RefCell::default(),
         mention_query_pending: std::cell::Cell::new(false),
         mention_query: RefCell::new(None),
         last_completions: RefCell::new(Vec::new()),
@@ -1182,7 +1374,7 @@ fn build_session_ui(
         let ui = ui.clone();
         move |window| {
             ui.save_snapshot();
-            if rhs::window_close_dismisses_panel(&ui.right.mode()) {
+            if rhs::window_close_dismisses_panel(&ui.right.mode(), ui.right.overlaid()) {
                 ui.dispatch(Action::CloseRightPanel);
                 return glib::Propagation::Stop;
             }
@@ -1204,7 +1396,7 @@ fn build_session_ui(
     for (name, action) in [
         ("new-channel", MenuAction::NewChannel),
         ("browse-channels", MenuAction::BrowseChannels),
-        ("notification-settings", MenuAction::AccountNotifications),
+        ("preferences", MenuAction::Preferences),
         ("edit-profile", MenuAction::EditProfile),
         ("quick-switch", MenuAction::QuickSwitch),
         ("sign-out", MenuAction::SignOut),
@@ -1225,7 +1417,6 @@ fn build_session_ui(
         ("channel-notifications", MenuAction::ChannelNotifications),
         ("leave-channel", MenuAction::LeaveChannel),
         ("pinned-posts", MenuAction::PinnedPosts),
-        ("storage", MenuAction::Storage),
     ] {
         let entry = gtk::gio::SimpleAction::new(name, None);
         entry.connect_activate({
@@ -1249,14 +1440,25 @@ fn build_session_ui(
             ("win.quick-switch", &["<Control>k"][..]),
             ("win.search", &["<Control>f"]),
             ("win.inbox", shortcuts::INBOX_ACCELERATOR),
-            ("win.close-panel", &["Escape"]),
             ("win.new-channel", &["<Control>n"]),
+            ("win.preferences", &["<Control>comma"]),
             ("win.next-unread", &["<Control><Shift>Down"]),
             ("win.previous-unread", &["<Control><Shift>Up"]),
         ] {
             app.set_accels_for_action(action, keys);
         }
     }
+
+    // Escape is not an application accelerator: those fire in the capture
+    // phase, ahead of the focused widget, so the key meant to close a mention
+    // popup, clear the search field or dismiss a dialog would leave the
+    // channel instead. In the bubble phase anything that wants it gets it first.
+    let escape = gtk::ShortcutController::new();
+    escape.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("Escape"),
+        Some(gtk::NamedAction::new("win.close-panel")),
+    ));
+    window.add_controller(escape);
 
     // Clicking a notification lands here. The action is on the application so
     // it stays valid while the app is running, which is what the notification
@@ -1310,16 +1512,27 @@ fn build_session_ui(
                 ui.refresh_completion_avatars();
                 return;
             }
-            if ui.avatar_redraw_pending.replace(true) {
+            // Batched, but every key in the batch is redrawn. Keeping only the
+            // first one dropped the rest: an emoji landing a moment before a
+            // picture left the picture's row empty — a white gap — until
+            // something else happened to rebuild it.
+            let mut pending = ui.avatar_redraw_pending.borrow_mut();
+            let first = pending.is_empty();
+            if !pending.iter().any(|k| k == key) {
+                pending.push(key.to_string());
+            }
+            drop(pending);
+            if !first {
                 return;
             }
             let ui = ui.clone();
-            let key = key.to_string();
             glib::timeout_add_local_once(AVATAR_REDRAW_WAIT, move || {
-                ui.avatar_redraw_pending.set(false);
+                let keys = ui.avatar_redraw_pending.take();
                 let actions = ui.message_actions();
-                ui.chat
-                    .refresh_resource(&key, &ui.state, &ui.avatars, &actions);
+                for key in &keys {
+                    ui.chat
+                        .refresh_resource(key, &ui.state, &ui.avatars, &actions);
+                }
                 ui.right.refresh(&ui.state, &ui.avatars, &actions);
             });
         }
@@ -1404,8 +1617,13 @@ struct Ui {
     /// person has already typed past is discarded rather than replacing the
     /// list under them.
     completion_generation: std::cell::Cell<u64>,
-    /// Set while a redraw for freshly-landed pictures is already booked.
-    avatar_redraw_pending: std::cell::Cell<bool>,
+    /// Keys of freshly landed pictures waiting for the one booked redraw.
+    avatar_redraw_pending: RefCell<Vec<String>>,
+    /// Attachments still on their way to the server.
+    uploads_in_flight: std::cell::Cell<usize>,
+    /// A message sent before its attachments finished uploading, held until
+    /// they have.
+    send_after_upload: RefCell<Option<String>>,
     /// Set while a debounced `@mention` network lookup is scheduled; further
     /// keystrokes just overwrite `mention_query` instead of scheduling again.
     mention_query_pending: std::cell::Cell<bool>,
@@ -1430,7 +1648,77 @@ enum PostChange {
 
 impl Ui {
     fn toast(&self, message: &str) {
-        self.toasts.add_toast(adw::Toast::new(message));
+        self.toasts.add_toast(plain_toast(message));
+    }
+
+    /// The start failed. With last time's channels on screen that is a state
+    /// of the connection, said by its banner, with a Retry on the toast; with
+    /// nothing saved there is nothing to show, so the whole window says why
+    /// and offers to try again.
+    fn show_load_failure(self: &Rc<Self>, error: &mattermost_api::Error, had_cache: bool) {
+        let reason = login::describe_failure(error);
+        let retry = {
+            let ui = self.clone();
+            move || bootstrap(ui.clone(), None)
+        };
+        if had_cache {
+            self.chat
+                .set_connection_problem(Some("Offline — showing saved messages"));
+            let toast = adw::Toast::builder()
+                .title(format!("Could not load your account: {reason}"))
+                .use_markup(false)
+                .button_label("Retry")
+                .timeout(0)
+                .build();
+            toast.connect_button_clicked(move |_| retry());
+            self.toasts.add_toast(toast);
+            return;
+        }
+
+        let Some(session) = self.toasts.child() else {
+            return;
+        };
+        let button = gtk::Button::builder()
+            .label("Retry")
+            .halign(gtk::Align::Center)
+            .build();
+        button.add_css_class("pill");
+        button.add_css_class("suggested-action");
+        let page = adw::StatusPage::builder()
+            .icon_name("network-offline-symbolic")
+            .title("Could Not Load Your Account")
+            .description(glib::markup_escape_text(&reason))
+            .child(&button)
+            .vexpand(true)
+            .build();
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        view.set_content(Some(&page));
+        self.toasts.set_child(Some(&view));
+        button.connect_clicked({
+            let toasts = self.toasts.clone();
+            move |_| {
+                toasts.set_child(Some(&session));
+                retry();
+            }
+        });
+        button.grab_focus();
+    }
+
+    /// The account's "Notification sound" switch; on unless turned off.
+    fn notification_sound(&self) -> bool {
+        self.state
+            .borrow()
+            .me
+            .notify_props
+            .get("desktop_sound")
+            .map(String::as_str)
+            != Some("false")
+    }
+
+    /// A failure, in words rather than as the error's own debug text.
+    fn toast_error(&self, what: &str, error: &(dyn std::error::Error + 'static)) {
+        self.toast(&format!("{what}: {}", human_error(error)));
     }
 
     fn dispatch(&self, action: Action) {
@@ -1503,13 +1791,7 @@ impl Ui {
     /// Redraws only the message surfaces — used when something cosmetic lands,
     /// such as an avatar finishing its download.
     fn refresh_messages(self: &Rc<Self>) {
-        let inbox_count = {
-            let state = self.state.borrow();
-            state
-                .mentions
-                .len()
-                .max(state.unread_threads().max(0) as usize) as i64
-        };
+        let inbox_count = self.state.borrow().inbox_badge_count();
         self.channels.set_inbox_count(inbox_count);
         let actions = self.message_actions();
         self.chat.refresh(&self.state, &self.avatars, &actions);
@@ -1823,7 +2105,7 @@ impl Ui {
             async move { client.set_status(&me, &status).await },
             move |result| {
                 if let Err(e) = result {
-                    ui.toast(&format!("Could not change your status: {e}"));
+                    ui.toast_error("Could not change your status", &e);
                 }
             },
         );
@@ -1897,7 +2179,7 @@ impl Ui {
             move |result| match result {
                 // The summary is a DM from the bot, so go and read it there.
                 Ok(target) => ui.dispatch(Action::OpenPost(target.channel_id, target.post_id)),
-                Err(e) => ui.toast(&format!("The agent could not answer: {e}")),
+                Err(e) => ui.toast_error("The agent could not answer", &e),
             },
         );
     }
@@ -1942,7 +2224,7 @@ impl Ui {
                     text => text.to_string(),
                 };
                 if let Some(app) = self.window.application() {
-                    notify::show(&app, &channel_id, &title, &body);
+                    notify::show(&app, &channel_id, &title, &body, self.notification_sound());
                 }
             }
             // Authoritative count, so it replaces ours rather than adjusting it.
@@ -1980,7 +2262,7 @@ impl Ui {
                 // Success arrives as post_edited over the socket, so only the
                 // failure needs saying.
                 if let Err(e) = result {
-                    ui.toast(&format!("Could not save the edit: {e}"));
+                    ui.toast_error("Could not save the edit", &e);
                 }
             },
         );
@@ -1990,9 +2272,11 @@ impl Ui {
         match action {
             MenuAction::NewChannel => self.new_channel(),
             MenuAction::BrowseChannels => self.browse_channels(),
-            MenuAction::AccountNotifications => self.account_notifications(),
+            MenuAction::Preferences => self.preferences(),
             MenuAction::EditProfile => self.edit_profile(),
-            MenuAction::QuickSwitch => self.quick_switch(),
+            MenuAction::QuickSwitch => {
+                self.quick_switch();
+            }
             MenuAction::SignOut => self.sign_out(),
             MenuAction::ScheduledPosts => self.scheduled_posts(),
             MenuAction::ChannelMembers => self.channel_members(),
@@ -2011,7 +2295,6 @@ impl Ui {
             MenuAction::ChannelNotifications => self.channel_notifications(),
             MenuAction::LeaveChannel => self.leave_channel(),
             MenuAction::PinnedPosts => self.show_pinned(),
-            MenuAction::Storage => storage::show(&self.window, self.avatars.resources()),
         }
     }
 
@@ -2047,7 +2330,7 @@ impl Ui {
                         ui.schedule_sidebar_reload();
                         ui.dispatch(Action::SelectChannel(channel.id));
                     }
-                    Err(e) => ui.toast(&format!("Could not create it: {e}")),
+                    Err(e) => ui.toast_error("Could not create it", &e),
                 },
             );
         });
@@ -2110,7 +2393,7 @@ impl Ui {
                             ui.schedule_sidebar_reload();
                             ui.dispatch(Action::SelectChannel(member.channel_id));
                         }
-                        Err(e) => ui.toast(&format!("Could not join: {e}")),
+                        Err(e) => ui.toast_error("Could not join", &e),
                     },
                 );
             },
@@ -2145,6 +2428,7 @@ impl Ui {
                 .xalign(0.0)
                 .build();
             when.add_css_class("message-timestamp");
+            when.add_css_class("dim-label");
 
             let text = gtk::Label::builder()
                 .label(version.source_text())
@@ -2180,8 +2464,8 @@ impl Ui {
                         runtime::spawn(
                             async move { client.restore_post_version(&post_id, &version_id).await },
                             move |result| match result {
-                                Ok(_) => ui.toast("Restored."),
-                                Err(e) => ui.toast(&format!("Could not restore it: {e}")),
+                                Ok(_) => ui.toast("Restored"),
+                                Err(e) => ui.toast_error("Could not restore it", &e),
                             },
                         );
                     }
@@ -2192,23 +2476,9 @@ impl Ui {
             list.append(&entry);
         }
 
-        let window = adw::Window::builder()
-            .title("Edit history")
-            .transient_for(&self.window)
-            .modal(true)
-            .default_width(520)
-            .default_height(420)
-            .build();
-        let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::new());
-        view.set_content(Some(
-            &gtk::ScrolledWindow::builder()
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .child(&list)
-                .build(),
-        ));
-        window.set_content(Some(&view));
-        window.present();
+        let dialog = dialogs::list_dialog("Edit History", None, &list);
+        dialog.set_content_width(520);
+        dialog.present(Some(&self.window));
     }
 
     /// Sends what is in the composer at a chosen time.
@@ -2218,7 +2488,7 @@ impl Ui {
     fn schedule_message(self: &Rc<Self>) {
         let text = self.chat.composer_text();
         if text.trim().is_empty() {
-            self.toast("Write the message first.");
+            self.toast("Write the message first");
             return;
         }
         let (client, channel_id) = {
@@ -2247,9 +2517,9 @@ impl Ui {
                         // The composer is empty now, so the draft goes too.
                         ui.chat.set_composer_text("");
                         ui.save_draft();
-                        ui.toast("Scheduled.");
+                        ui.toast("Scheduled");
                     }
-                    Err(e) => ui.toast(&format!("Could not schedule it: {e}")),
+                    Err(e) => ui.toast_error("Could not schedule it", &e),
                 },
             );
         });
@@ -2276,7 +2546,7 @@ impl Ui {
                         // The server broadcasts multiple_channels_viewed, which
                         // is what actually clears the badge.
                         Ok(_) => ui.schedule_sidebar_reload(),
-                        Err(e) => ui.toast(&format!("Could not mark it read: {e}")),
+                        Err(e) => ui.toast_error("Could not mark it read", &e),
                     },
                 );
             }
@@ -2296,7 +2566,7 @@ impl Ui {
                             }
                             ui.schedule_sidebar_reload();
                         }
-                        Err(e) => ui.toast(&format!("Could not mark it unread: {e}")),
+                        Err(e) => ui.toast_error("Could not mark it unread", &e),
                     },
                 );
             }
@@ -2317,7 +2587,7 @@ impl Ui {
                     },
                     move |result| match result {
                         Ok(()) => ui.schedule_sidebar_reload(),
-                        Err(e) => ui.toast(&format!("Could not change that: {e}")),
+                        Err(e) => ui.toast_error("Could not change that", &e),
                     },
                 );
             }
@@ -2332,7 +2602,7 @@ impl Ui {
                     .map(|c| c.display_name.clone())
                     .unwrap_or_default();
                 let ui = self.clone();
-                dialogs::name_category(&self.window, "Rename category", &current, move |name| {
+                dialogs::name_category(&self.window, "Rename Category", &current, move |name| {
                     let Some(mut category) = ui
                         .state
                         .borrow()
@@ -2357,7 +2627,7 @@ impl Ui {
                         },
                         move |result| match result {
                             Ok(_) => ui.schedule_sidebar_reload(),
-                            Err(e) => ui.toast(&format!("Could not rename it: {e}")),
+                            Err(e) => ui.toast_error("Could not rename it", &e),
                         },
                     );
                 });
@@ -2370,7 +2640,7 @@ impl Ui {
                     async move { client.delete_category(&me, &team_id, &channel_id).await },
                     move |result| match result {
                         Ok(()) => ui.schedule_sidebar_reload(),
-                        Err(e) => ui.toast(&format!("Could not delete it: {e}")),
+                        Err(e) => ui.toast_error("Could not delete it", &e),
                     },
                 );
             }
@@ -2389,7 +2659,7 @@ impl Ui {
                     async move { client.update_categories(&me, &team_id, &categories).await },
                     move |result| match result {
                         Ok(_) => ui.schedule_sidebar_reload(),
-                        Err(e) => ui.toast(&format!("Could not move it: {e}")),
+                        Err(e) => ui.toast_error("Could not move it", &e),
                     },
                 );
             }
@@ -2398,7 +2668,7 @@ impl Ui {
 
     fn new_category(self: &Rc<Self>) {
         let ui = self.clone();
-        dialogs::name_category(&self.window, "New category", "", move |name| {
+        dialogs::name_category(&self.window, "New Category", "", move |name| {
             let (client, me, team_id) = {
                 let st = ui.state.borrow();
                 (
@@ -2419,7 +2689,7 @@ impl Ui {
                 async move { client.create_category(&me, &team_id, &category).await },
                 move |result| match result {
                     Ok(_) => ui.schedule_sidebar_reload(),
-                    Err(e) => ui.toast(&format!("Could not create it: {e}")),
+                    Err(e) => ui.toast_error("Could not create it", &e),
                 },
             );
         });
@@ -2441,7 +2711,7 @@ impl Ui {
         };
 
         let ui = self.clone();
-        dialogs::confirm_leave(&self.window, &name, move || {
+        dialogs::confirm_leave_team(&self.window, &name, move || {
             let client = client.clone();
             let me = me.clone();
             let team_id = team_id.clone();
@@ -2458,7 +2728,7 @@ impl Ui {
                             ui.dispatch(Action::SelectTeam(team_id));
                         }
                     }
-                    Err(e) => ui.toast(&format!("Could not leave: {e}")),
+                    Err(e) => ui.toast_error("Could not leave", &e),
                 },
             );
         });
@@ -2497,7 +2767,7 @@ impl Ui {
                 move |result| match result {
                     // channel_updated comes back over the socket and repaints.
                     Ok(_) => {}
-                    Err(e) => ui.toast(&format!("Could not save that: {e}")),
+                    Err(e) => ui.toast_error("Could not save that", &e),
                 },
             );
         });
@@ -2529,7 +2799,7 @@ impl Ui {
                         ui.schedule_sidebar_reload();
                         ui.refresh_messages();
                     }
-                    Err(e) => ui.toast(&format!("Could not archive it: {e}")),
+                    Err(e) => ui.toast_error("Could not archive it", &e),
                 },
             );
         });
@@ -2608,8 +2878,8 @@ impl Ui {
                 runtime::spawn(
                     async move { client.join_channel(&channel_id, &user_id).await },
                     move |result| match result {
-                        Ok(_) => ui.toast("Added."),
-                        Err(e) => ui.toast(&format!("Could not add them: {e}")),
+                        Ok(_) => ui.toast("Added"),
+                        Err(e) => ui.toast_error("Could not add them", &e),
                     },
                 );
             },
@@ -2628,8 +2898,8 @@ impl Ui {
                     runtime::spawn(
                         async move { client.leave_channel(&channel_id, &user_id).await },
                         move |result| match result {
-                            Ok(()) => ui.toast("Removed."),
-                            Err(e) => ui.toast(&format!("Could not remove them: {e}")),
+                            Ok(()) => ui.toast("Removed"),
+                            Err(e) => ui.toast_error("Could not remove them", &e),
                         },
                     );
                 });
@@ -2702,7 +2972,7 @@ impl Ui {
                                 list.set_bookmarks(rows);
                             }
                         }
-                        Err(e) => ui.toast(&format!("Bookmarks are not available here: {e}")),
+                        Err(e) => ui.toast_error("Bookmarks are not available here", &e),
                     },
                 );
             }
@@ -2750,7 +3020,7 @@ impl Ui {
                     async move { client.delete_bookmark(&channel_id, &bookmark_id).await },
                     move |result| {
                         if let Err(e) = result {
-                            ui.toast(&format!("Could not remove it: {e}"));
+                            ui.toast_error("Could not remove it", &e);
                         }
                         refill();
                     },
@@ -2783,7 +3053,7 @@ impl Ui {
                             ui.reload_teams();
                             ui.dispatch(Action::SelectTeam(member.team_id));
                         }
-                        Err(e) => ui.toast(&format!("Could not join: {e}")),
+                        Err(e) => ui.toast_error("Could not join", &e),
                     },
                 );
             },
@@ -2823,7 +3093,7 @@ impl Ui {
             async move { client.scheduled_posts_for_team(&team_id).await },
             move |result| match result {
                 Ok(value) => ui.show_scheduled(value),
-                Err(e) => ui.toast(&format!("Could not load them: {e}")),
+                Err(e) => ui.toast_error("Could not load scheduled messages", &e),
             },
         );
     }
@@ -2849,12 +3119,18 @@ impl Ui {
             list.append(
                 &adw::StatusPage::builder()
                     .icon_name("alarm-symbolic")
-                    .title("Nothing scheduled")
-                    .description("Messages you send later wait here.")
+                    .title("No Scheduled Messages")
+                    .description("Messages you send later wait here")
                     .css_classes(["compact"])
                     .build(),
             );
         }
+
+        // Deleting is undone from a toast, so the toasts live in the dialog
+        // where they can be seen, and the delete itself waits for the toast
+        // to go away.
+        let toasts = adw::ToastOverlay::new();
+        let pending: Rc<RefCell<Vec<adw::Toast>>> = Rc::default();
 
         for scheduled in posts {
             let when = gtk::Label::builder()
@@ -2866,6 +3142,7 @@ impl Ui {
                 .xalign(0.0)
                 .build();
             when.add_css_class("message-timestamp");
+            when.add_css_class("dim-label");
 
             let text = gtk::Label::builder()
                 .label(&scheduled.post.message)
@@ -2879,7 +3156,7 @@ impl Ui {
             // that the time was wrong.
             let reschedule = gtk::Button::builder()
                 .icon_name("alarm-symbolic")
-                .tooltip_text("Change the time")
+                .tooltip_text("Reschedule")
                 .valign(gtk::Align::Center)
                 .build();
             reschedule.add_css_class("flat");
@@ -2899,38 +3176,21 @@ impl Ui {
                         runtime::spawn(
                             async move { client.update_scheduled_post(&id, &updated).await },
                             move |result| match result {
-                                Ok(_) => ui.toast("Rescheduled."),
-                                Err(e) => ui.toast(&format!("Could not reschedule it: {e}")),
+                                Ok(_) => ui.toast("Rescheduled"),
+                                Err(e) => ui.toast_error("Could not reschedule it", &e),
                             },
                         );
                     });
                 }
             });
 
-            let cancel = gtk::Button::builder()
+            let delete = gtk::Button::builder()
                 .icon_name("user-trash-symbolic")
-                .tooltip_text("Cancel")
+                .tooltip_text("Delete Scheduled Message")
                 .valign(gtk::Align::Center)
                 .build();
-            cancel.add_css_class("flat");
-            cancel.add_css_class("circular");
-            cancel.connect_clicked({
-                let ui = self.clone();
-                let id = scheduled.post.id.clone();
-                move |button| {
-                    button.set_sensitive(false);
-                    let client = ui.state.borrow().client.clone();
-                    let id = id.clone();
-                    let ui = ui.clone();
-                    runtime::spawn(
-                        async move { client.delete_scheduled_post(&id).await },
-                        move |result| match result {
-                            Ok(()) => ui.toast("Cancelled."),
-                            Err(e) => ui.toast(&format!("Could not cancel it: {e}")),
-                        },
-                    );
-                }
-            });
+            delete.add_css_class("flat");
+            delete.add_css_class("circular");
 
             let body = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
@@ -2945,72 +3205,122 @@ impl Ui {
                 .build();
             row.append(&body);
             row.append(&reschedule);
-            row.append(&cancel);
+            row.append(&delete);
             list.append(&row);
+
+            delete.connect_clicked({
+                let ui = self.clone();
+                let id = scheduled.post.id.clone();
+                let toasts = toasts.clone();
+                let pending = pending.clone();
+                let row = row.clone();
+                move |_| {
+                    row.set_visible(false);
+                    let toast = adw::Toast::builder()
+                        .title("Scheduled message deleted")
+                        .button_label("Undo")
+                        .build();
+                    let undone = Rc::new(std::cell::Cell::new(false));
+                    toast.connect_button_clicked({
+                        let undone = undone.clone();
+                        let row = row.clone();
+                        move |_| {
+                            undone.set(true);
+                            row.set_visible(true);
+                        }
+                    });
+                    toast.connect_dismissed({
+                        let ui = ui.clone();
+                        let id = id.clone();
+                        let row = row.clone();
+                        let pending = pending.clone();
+                        move |toast| {
+                            pending.borrow_mut().retain(|t| t != toast);
+                            if undone.get() {
+                                return;
+                            }
+                            let client = ui.state.borrow().client.clone();
+                            let id = id.clone();
+                            let ui = ui.clone();
+                            let row = row.clone();
+                            runtime::spawn(
+                                async move { client.delete_scheduled_post(&id).await },
+                                move |result| {
+                                    if let Err(e) = result {
+                                        row.set_visible(true);
+                                        ui.toast_error("Could not delete it", &e);
+                                    }
+                                },
+                            );
+                        }
+                    });
+                    pending.borrow_mut().push(toast.clone());
+                    toasts.add_toast(toast);
+                }
+            });
         }
 
-        let window = adw::Window::builder()
-            .title("Scheduled messages")
-            .transient_for(&self.window)
-            .modal(true)
-            .default_width(520)
-            .default_height(440)
-            .build();
-        let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::new());
-        view.set_content(Some(
+        toasts.set_child(Some(
             &gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
-                .child(&list)
+                .vexpand(true)
+                .child(&adw::Clamp::builder().maximum_size(560).child(&list).build())
                 .build(),
         ));
-        window.set_content(Some(&view));
-        window.present();
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        view.set_content(Some(&toasts));
+        let dialog = adw::Dialog::builder()
+            .title("Scheduled Messages")
+            .content_width(520)
+            .content_height(440)
+            .child(&view)
+            .build();
+        // Closing the dialog is not undoing anything: deletes still waiting on
+        // their toast go through now rather than being lost with it.
+        dialog.connect_closed(move |_| {
+            let waiting: Vec<adw::Toast> = pending.borrow().clone();
+            for toast in waiting {
+                toast.dismiss();
+            }
+        });
+        dialog.present(Some(&self.window));
     }
 
     /// Signs out of this server, forgetting its token and its cached
     /// messages, and leaves any other server signed in.
     fn sign_out(self: &Rc<Self>) {
-        let dialog = adw::MessageDialog::new(
-            Some(&self.window),
-            Some("Sign out?"),
-            Some("This device will forget the session. Anything unsent is lost."),
-        );
-        dialog.add_responses(&[("cancel", "Cancel"), ("sign-out", "Sign Out")]);
-        dialog.set_response_appearance("sign-out", adw::ResponseAppearance::Destructive);
-        dialog.set_default_response(Some("cancel"));
-        dialog.set_close_response("cancel");
-
         let ui = self.clone();
-        dialog.connect_response(None, move |dialog, response| {
-            dialog.close();
-            if response != "sign-out" {
-                return;
-            }
-            let client = ui.state.borrow().client.clone();
-            let server = client.site_url().to_string();
-            crate::cache::clear();
-            let stored = server.clone();
-            runtime::spawn(
-                async move {
-                    if let Err(e) = crate::store::Store::clear(&stored).await {
-                        tracing::warn!(error = %e, "could not delete the local messages");
-                    }
-                },
-                |_| {},
-            );
-            runtime::spawn(
-                async move {
-                    // Revoke it server-side too, so a copy that leaked with
-                    // the file is useless rather than merely forgotten.
-                    let _ = client.logout().await;
-                    crate::session::forget_async(&server).await;
-                },
-                |_| {},
-            );
-            ui.window.close();
-        });
-        dialog.present();
+        dialogs::confirm(
+            &self.window,
+            "Sign Out?",
+            "This device will forget the session, and anything unsent is lost.",
+            "Sign Out",
+            move || {
+                let client = ui.state.borrow().client.clone();
+                let server = client.site_url().to_string();
+                crate::cache::clear();
+                let stored = server.clone();
+                runtime::spawn(
+                    async move {
+                        if let Err(e) = crate::store::Store::clear(&stored).await {
+                            tracing::warn!(error = %e, "could not delete the local messages");
+                        }
+                    },
+                    |_| {},
+                );
+                runtime::spawn(
+                    async move {
+                        // Revoke it server-side too, so a copy that leaked with
+                        // the file is useless rather than merely forgotten.
+                        let _ = client.logout().await;
+                        crate::session::forget_async(&server).await;
+                    },
+                    |_| {},
+                );
+                ui.window.close();
+            },
+        );
     }
 
     /// Moves to the next or previous channel with something unread, in
@@ -3070,29 +3380,12 @@ impl Ui {
         let search_holder = holder.clone();
         let opened = Rc::new(switcher::Switcher::present(
             &self.window,
+            &self.avatars,
             move |term| {
-                let lowered = term.to_lowercase();
-                let st = search_ui.state.borrow();
-                let mut rows: Vec<(switcher::Target, String, String, String)> = st
-                    .channels
-                    .values()
-                    .filter(|c| c.delete_at == 0)
-                    .filter_map(|channel| {
-                        let title = st.channel_title(channel);
-                        (lowered.is_empty() || title.to_lowercase().contains(&lowered)).then(|| {
-                            (
-                                switcher::Target::Channel(channel.id.clone()),
-                                title,
-                                String::new(),
-                                channel_icon_name(channel),
-                            )
-                        })
-                    })
-                    .collect();
-                rows.sort_by_key(|row| row.1.to_lowercase());
-                rows.truncate(QUICK_SWITCH_ROWS);
+                let mut items = switch_items(&search_ui.state.borrow(), &term);
+                items.retain(|i| matches!(i.target, switcher::Target::Channel(_)));
                 if let Some(switcher) = search_holder.borrow().as_ref() {
-                    switcher.set_results(rows);
+                    switcher.set_results(items);
                 }
             },
             move |target| {
@@ -3101,78 +3394,67 @@ impl Ui {
                 }
             },
         ));
-        *holder.borrow_mut() = Some(opened);
+        *holder.borrow_mut() = Some(opened.clone());
+        opened.search();
     }
 
     /// Ctrl+K: jump to a channel or a person by typing a few letters.
     ///
-    /// Channels are matched locally against the sidebar — instant, and the
-    /// list is small. People have to be searched for, because the client only
-    /// knows the ones it has seen.
-    fn quick_switch(self: &Rc<Self>) {
+    /// Everything the client already holds answers at once; the server is
+    /// asked for the people it has not seen, and its answer is merged in only
+    /// if it is still for what is in the entry — answers to earlier keystrokes
+    /// arrive out of order and would otherwise replace the right list.
+    fn quick_switch(self: &Rc<Self>) -> Rc<switcher::Switcher> {
         let holder: Rc<RefCell<Option<Rc<switcher::Switcher>>>> = Rc::new(RefCell::new(None));
         let search_ui = self.clone();
         let pick_ui = self.clone();
         let search_holder = holder.clone();
+        let latest: Rc<RefCell<String>> = Rc::default();
 
         let opened = Rc::new(switcher::Switcher::present(
             &self.window,
+            &self.avatars,
             move |term| {
-                let lowered = term.to_lowercase();
-                let (client, team_id, mut rows) = {
+                *latest.borrow_mut() = term.clone();
+                let (client, team_id, items) = {
                     let st = search_ui.state.borrow();
-                    let mut rows: Vec<(switcher::Target, String, String, String)> =
-                        st.channels
-                            .values()
-                            .filter(|c| c.delete_at == 0)
-                            .filter_map(|channel| {
-                                let title = st.channel_title(channel);
-                                (lowered.is_empty() || title.to_lowercase().contains(&lowered))
-                                    .then(|| {
-                                        (
-                                            switcher::Target::Channel(channel.id.clone()),
-                                            title,
-                                            String::new(),
-                                            channel_icon_name(channel),
-                                        )
-                                    })
-                            })
-                            .collect();
-                    rows.sort_by_key(|row| row.1.to_lowercase());
-                    rows.truncate(QUICK_SWITCH_ROWS);
                     (
                         st.client.clone(),
                         st.current_team.clone().unwrap_or_default(),
-                        rows,
+                        switch_items(&st, &term),
                     )
                 };
-
                 if let Some(switcher) = search_holder.borrow().as_ref() {
-                    switcher.set_results(rows.clone());
+                    switcher.set_results(items);
                 }
-                if lowered.is_empty() {
+                if term.is_empty() {
                     return;
                 }
 
-                // People arrive after the channels rather than instead of
-                // them: the local answer should never wait on the network.
                 let holder = search_holder.clone();
-                let state = search_ui.state.clone();
+                let ui = search_ui.clone();
+                let latest = latest.clone();
                 runtime::spawn(
-                    async move { client.search_users(&term, &team_id, "", "").await },
+                    {
+                        let term = term.clone();
+                        async move { client.search_users(&term, &team_id, "", "").await }
+                    },
                     move |result| {
+                        if *latest.borrow() != term {
+                            return;
+                        }
                         let Ok(users) = result else { return };
-                        let display = state.borrow().teammate_name_display().to_string();
-                        rows.extend(users.into_iter().take(QUICK_SWITCH_ROWS).map(|user| {
-                            (
-                                switcher::Target::User(user.id.clone()),
-                                user.display_name(&display),
-                                format!("@{}", user.username),
-                                "avatar-default-symbolic".to_string(),
-                            )
-                        }));
+                        let items = {
+                            let mut st = ui.state.borrow_mut();
+                            // Known from now on, so the next keystroke finds
+                            // them locally and the row has a face to draw.
+                            for user in users {
+                                st.users.entry(user.id.clone()).or_insert(user);
+                            }
+                            switch_items(&st, &term)
+                        };
                         if let Some(switcher) = holder.borrow().as_ref() {
-                            switcher.set_results(rows.clone());
+                            switcher.set_results(items);
                         }
                     },
                 );
@@ -3182,7 +3464,9 @@ impl Ui {
                 switcher::Target::User(id) => pick_ui.dispatch(Action::OpenDirectMessage(id)),
             },
         ));
-        *holder.borrow_mut() = Some(opened);
+        *holder.borrow_mut() = Some(opened.clone());
+        opened.search();
+        opened
     }
 
     /// Your own name, nickname, position and picture.
@@ -3232,7 +3516,7 @@ impl Ui {
                             ui.state.borrow_mut().me = user;
                             ui.refresh_all();
                         }
-                        Err(e) => ui.toast(&format!("Could not save that: {e}")),
+                        Err(e) => ui.toast_error("Could not save that", &e),
                     },
                 );
             },
@@ -3336,7 +3620,7 @@ impl Ui {
                     async move { client.set_custom_status(&status).await },
                     move |result| match result {
                         Ok(()) => ui.reload_me(),
-                        Err(e) => ui.toast(&format!("Could not set that: {e}")),
+                        Err(e) => ui.toast_error("Could not set that", &e),
                     },
                 );
             },
@@ -3347,7 +3631,7 @@ impl Ui {
                     async move { client.clear_custom_status().await },
                     move |result| match result {
                         Ok(()) => ui.reload_me(),
-                        Err(e) => ui.toast(&format!("Could not clear that: {e}")),
+                        Err(e) => ui.toast_error("Could not clear that", &e),
                     },
                 );
             },
@@ -3436,18 +3720,20 @@ impl Ui {
                         // The server broadcasts channel_member_updated, which
                         // is what refreshes the muted styling in the sidebar.
                         Ok(()) => ui.schedule_sidebar_reload(),
-                        Err(e) => ui.toast(&format!("Could not save that: {e}")),
+                        Err(e) => ui.toast_error("Could not save that", &e),
                     },
                 );
             },
         );
     }
 
-    /// Account-wide notification settings. These live on the user object's
-    /// notify_props, not in preferences — a distinction that trips up most
-    /// third-party clients.
-    fn account_notifications(self: &Rc<Self>) {
-        let (client, me, current) = {
+    /// Ctrl+comma: the account's notifications, running in the background,
+    /// and the media cache, each applied the moment it changes.
+    ///
+    /// The notification settings live on the user object's notify_props, not
+    /// in preferences — a distinction that trips up most third-party clients.
+    fn preferences(self: &Rc<Self>) {
+        let current = {
             let st = self.state.borrow();
             let props = &st.me.notify_props;
             let desktop = props
@@ -3457,42 +3743,71 @@ impl Ui {
             let sound = props.get("desktop_sound").map(String::as_str) != Some("false");
             let keys = props.get("mention_keys").cloned().unwrap_or_default();
             let first_name = props.get("first_name").map(String::as_str) == Some("true");
-            (
-                st.client.clone(),
-                st.me.id.clone(),
-                (desktop, sound, keys, first_name),
-            )
+            (desktop, sound, keys, first_name)
         };
 
+        let dialog = adw::PreferencesDialog::new();
+        let page = adw::PreferencesPage::new();
+        dialog.add(&page);
+
         let ui = self.clone();
-        dialogs::account_notifications(
-            &self.window,
+        let toasts = dialog.downgrade();
+        page.add(&dialogs::account_notifications(
             current,
-            move |desktop, sound, keys, first_name| {
-                let patch = serde_json::json!({
-                    "notify_props": {
-                        "desktop": desktop,
-                        "desktop_sound": sound.to_string(),
-                        "mention_keys": keys,
-                        "first_name": first_name.to_string(),
-                    }
-                });
-                let client = client.clone();
-                let me = me.clone();
+            move |key, value, revert| {
+                // PATCH replaces notify_props whole, so the change goes out
+                // with every other key the account already has.
+                let (client, me, mut props) = {
+                    let st = ui.state.borrow();
+                    (
+                        st.client.clone(),
+                        st.me.id.clone(),
+                        st.me.notify_props.clone(),
+                    )
+                };
+                props.insert(key.to_string(), value);
+                let patch = serde_json::json!({ "notify_props": props });
                 let ui = ui.clone();
+                let toasts = toasts.clone();
                 runtime::spawn(
                     async move { client.patch_user(&me, &patch).await },
                     move |result| match result {
-                        Ok(user) => {
-                            // These decide every future toast, so the local
-                            // copy has to be the server's answer, not ours.
-                            ui.state.borrow_mut().me = user;
+                        // These decide every future toast, so the local copy
+                        // has to be the server's answer, not ours.
+                        Ok(user) => ui.state.borrow_mut().me = user,
+                        Err(e) => {
+                            revert();
+                            let message = format!("Could not save that: {}", human_error(&e));
+                            match toasts.upgrade() {
+                                Some(dialog) => dialog.add_toast(plain_toast(&message)),
+                                None => ui.toast(&message),
+                            }
                         }
-                        Err(e) => ui.toast(&format!("Could not save that: {e}")),
                     },
                 );
             },
-        );
+        ));
+
+        // Mirrors `app.background`, which owns the setting and its effects.
+        let background = adw::SwitchRow::builder()
+            .title("Keep running in background")
+            .subtitle("Closing the window leaves notifications and calls working")
+            .active(crate::background::Background::enabled())
+            .build();
+        background.connect_active_notify({
+            let window = self.window.clone();
+            move |row| {
+                if crate::background::Background::enabled() != row.is_active() {
+                    WidgetExt::activate_action(&window, "app.background", None).ok();
+                }
+            }
+        });
+        let app_group = adw::PreferencesGroup::builder().title("Background").build();
+        app_group.add(&background);
+        page.add(&app_group);
+
+        page.add(&storage::group(self.avatars.resources()));
+        dialog.present(Some(&self.window));
     }
 
     fn leave_channel(self: &Rc<Self>) {
@@ -3522,7 +3837,7 @@ impl Ui {
                         ui.schedule_sidebar_reload();
                         ui.refresh_messages();
                     }
-                    Err(e) => ui.toast(&format!("Could not leave: {e}")),
+                    Err(e) => ui.toast_error("Could not leave", &e),
                 },
             );
         });
@@ -3562,7 +3877,7 @@ impl Ui {
                     ui.overlay.set_show_sidebar(true);
                     ui.refresh_messages();
                 }
-                Err(e) => ui.toast(&format!("Could not load the pinned messages: {e}")),
+                Err(e) => ui.toast_error("Could not load the pinned messages", &e),
             },
         );
     }
@@ -3875,7 +4190,16 @@ impl Ui {
                     }
                     Err(e) => ui.toast(&format!("Could not attach {label}: {e}")),
                 }
+                ui.uploads_in_flight
+                    .set(ui.uploads_in_flight.get().saturating_sub(1));
                 ui.refresh_attachments();
+                // Enter was pressed while this was still uploading: the
+                // message was held for it, and goes now that all are in.
+                if ui.uploads_in_flight.get() == 0 {
+                    if let Some(text) = ui.send_after_upload.take() {
+                        ui.send_message(text, None);
+                    }
+                }
             },
         );
     }
@@ -3909,7 +4233,8 @@ impl Ui {
         };
         let Some(team_id) = team else { return };
 
-        self.right.set_mode(rhs::PanelMode::Search(terms.clone()));
+        let shown = rhs::PanelMode::Search(terms.clone());
+        self.right.set_mode(shown.clone());
         self.refresh_panel_mode();
         self.overlay.set_show_sidebar(true);
         self.refresh_messages();
@@ -3922,6 +4247,11 @@ impl Ui {
                 Ok::<_, mattermost_api::Error>((hits.posts, authors, statuses))
             },
             move |result| {
+                // Live search sends a request per pause in typing; an answer
+                // to an older query must not replace the newer one's.
+                if ui.right.mode() != shown {
+                    return;
+                }
                 {
                     let mut st = ui.state.borrow_mut();
                     st.searching = false;
@@ -3938,7 +4268,7 @@ impl Ui {
                         }
                         Err(e) => {
                             drop(st);
-                            ui.toast(&format!("Search failed: {e}"));
+                            ui.toast_error("Search failed", &e);
                             ui.refresh_messages();
                             return;
                         }
@@ -3959,8 +4289,8 @@ impl Ui {
         };
         let Some(team_id) = team else { return };
 
-        self.right
-            .set_mode(rhs::PanelMode::Search(format!("files: {terms}")));
+        let shown = rhs::PanelMode::Search(format!("files: {terms}"));
+        self.right.set_mode(shown.clone());
         self.refresh_panel_mode();
         self.overlay.set_show_sidebar(true);
         self.refresh_messages();
@@ -3969,6 +4299,9 @@ impl Ui {
         runtime::spawn(
             async move { client.search_files(&team_id, &terms).await },
             move |result| {
+                if ui.right.mode() != shown {
+                    return;
+                }
                 match result {
                     Ok(files) => {
                         // A file hit names the post it is attached to, so the
@@ -3979,7 +4312,7 @@ impl Ui {
                     }
                     Err(e) => {
                         ui.state.borrow_mut().searching = false;
-                        ui.toast(&format!("File search failed: {e}"));
+                        ui.toast_error("File search failed", &e);
                         ui.refresh_messages();
                     }
                 }
@@ -4027,14 +4360,14 @@ impl Ui {
             (st.client.clone(), st.me.id.clone(), st.post(&post_id))
         };
         let Some(post) = post else {
-            self.toast("That message is no longer here.");
+            self.toast("That message is no longer here");
             return;
         };
 
         match what {
             PostAction::CopyText => {
                 self.window.clipboard().set_text(&post.message);
-                self.toast("Message copied.");
+                self.toast("Message copied");
             }
             PostAction::CopyLink => {
                 let team = self
@@ -4044,11 +4377,11 @@ impl Ui {
                     .unwrap_or_else(|| "_redirect".to_string());
                 let link = format!("{}/{team}/pl/{post_id}", client.site_url());
                 self.window.clipboard().set_text(&link);
-                self.toast("Link copied.");
+                self.toast("Link copied");
             }
             PostAction::Summarise => {
                 if self.state.borrow().bots.is_empty() {
-                    self.toast("This server has no agent to ask.");
+                    self.toast("This server has no agent to ask");
                     return;
                 }
                 let ui = self.clone();
@@ -4059,7 +4392,7 @@ impl Ui {
                         Ok(target) => {
                             ui.dispatch(Action::OpenPost(target.channel_id, target.post_id))
                         }
-                        Err(e) => ui.toast(&format!("The agent could not answer: {e}")),
+                        Err(e) => ui.toast_error("The agent could not answer", &e),
                     },
                 );
             }
@@ -4080,8 +4413,8 @@ impl Ui {
                                 .await
                         },
                         move |result| match result {
-                            Ok(()) => ui.toast("You will be reminded."),
-                            Err(e) => ui.toast(&format!("Could not set that: {e}")),
+                            Ok(()) => ui.toast("You will be reminded"),
+                            Err(e) => ui.toast_error("Could not set that", &e),
                         },
                     );
                 });
@@ -4092,10 +4425,10 @@ impl Ui {
                     async move { client.post_edit_history(&post_id).await },
                     move |result| match result {
                         Ok(versions) if versions.is_empty() => {
-                            ui.toast("No earlier versions are kept for this message.")
+                            ui.toast("No earlier versions are kept for this message")
                         }
                         Ok(versions) => ui.show_history(versions),
-                        Err(e) => ui.toast(&format!("Could not load the history: {e}")),
+                        Err(e) => ui.toast_error("Could not load the history", &e),
                     },
                 );
             }
@@ -4114,7 +4447,7 @@ impl Ui {
                         // The server broadcasts the change, which is what
                         // redraws the row; only a failure needs saying.
                         if let Err(e) = result {
-                            ui.toast(&format!("Could not do that: {e}"));
+                            ui.toast_error("Could not do that", &e);
                         }
                     },
                 );
@@ -4141,7 +4474,7 @@ impl Ui {
                             Ok(post) => {
                                 ui.dispatch(Action::OpenPost(post.channel_id, String::new()))
                             }
-                            Err(e) => ui.toast(&format!("Could not forward it: {e}")),
+                            Err(e) => ui.toast_error("Could not forward it", &e),
                         },
                     );
                 });
@@ -4159,8 +4492,8 @@ impl Ui {
                     runtime::spawn(
                         async move { client.move_thread(&post_id, &channel_id).await },
                         move |result| match result {
-                            Ok(()) => ui.toast("Thread moved."),
-                            Err(e) => ui.toast(&format!("Could not move it: {e}")),
+                            Ok(()) => ui.toast("Thread moved"),
+                            Err(e) => ui.toast_error("Could not move it", &e),
                         },
                     );
                 });
@@ -4175,8 +4508,12 @@ impl Ui {
                     move |result| match result {
                         // The server echoes the change as post_edited, so
                         // there is nothing to apply here.
-                        Ok(()) => ui.toast(if pin { "Pinned." } else { "Unpinned." }),
-                        Err(e) => ui.toast(&format!("Could not change the pin: {e}")),
+                        Ok(()) => ui.toast(if pin {
+                            "Message pinned"
+                        } else {
+                            "Message unpinned"
+                        }),
+                        Err(e) => ui.toast_error("Could not change the pin", &e),
                     },
                 );
             }
@@ -4204,7 +4541,7 @@ impl Ui {
                             }
                             ui.schedule_sidebar_reload();
                         }
-                        Err(e) => ui.toast(&format!("Could not mark it unread: {e}")),
+                        Err(e) => ui.toast_error("Could not mark it unread", &e),
                     },
                 );
             }
@@ -4213,35 +4550,26 @@ impl Ui {
 
     /// Deleting is destructive and has no undo, so it asks first.
     fn confirm_delete(self: &Rc<Self>, post_id: String) {
-        let dialog = adw::MessageDialog::new(
-            Some(&self.window),
-            Some("Delete this message?"),
-            Some("It will be removed for everyone. This cannot be undone."),
-        );
-        dialog.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
-        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
-        dialog.set_default_response(Some("cancel"));
-        dialog.set_close_response("cancel");
-
         let ui = self.clone();
-        dialog.connect_response(None, move |dialog, response| {
-            dialog.close();
-            if response != "delete" {
-                return;
-            }
-            let client = ui.state.borrow().client.clone();
-            let post_id = post_id.clone();
-            let ui = ui.clone();
-            runtime::spawn(
-                async move { client.delete_post(&post_id).await },
-                move |result| {
-                    if let Err(e) = result {
-                        ui.toast(&format!("Could not delete it: {e}"));
-                    }
-                },
-            );
-        });
-        dialog.present();
+        dialogs::confirm(
+            &self.window,
+            "Delete Message?",
+            "It will be removed for everyone and cannot be restored.",
+            "Delete",
+            move || {
+                let client = ui.state.borrow().client.clone();
+                let post_id = post_id.clone();
+                let ui = ui.clone();
+                runtime::spawn(
+                    async move { client.delete_post(&post_id).await },
+                    move |result| {
+                        if let Err(e) = result {
+                            ui.toast_error("Could not delete it", &e);
+                        }
+                    },
+                );
+            },
+        );
     }
 
     /// Saving a post is a preference, not a post field, so it is written and
@@ -4285,7 +4613,7 @@ impl Ui {
                     }
                     drop(st);
                     ui.refresh_messages();
-                    ui.toast(&format!("Could not change that: {e}"));
+                    ui.toast_error("Could not change that", &e);
                 }
             },
         );
@@ -4309,7 +4637,7 @@ impl Ui {
             async move { client.follow_thread(&team_id, &root_id, following).await },
             move |result| match result {
                 Ok(()) => ui.load_inbox(),
-                Err(e) => ui.toast(&format!("Could not change that: {e}")),
+                Err(e) => ui.toast_error("Could not change that", &e),
             },
         );
     }
@@ -4378,7 +4706,7 @@ impl Ui {
                                 ui.toast(error);
                             }
                         }
-                        Err(e) => ui.toast(&format!("That form was not accepted: {e}")),
+                        Err(e) => ui.toast_error("That form was not accepted", &e),
                     },
                 );
             },
@@ -4433,7 +4761,7 @@ impl Ui {
                         );
                     }
                 }
-                Err(e) => ui.toast(&format!("That command failed: {e}")),
+                Err(e) => ui.toast_error("That command failed", &e),
             },
         );
     }
@@ -4464,7 +4792,7 @@ impl Ui {
                     ui.state.borrow_mut().apply_post(post);
                     ui.jump_to_post(channel_id, post_id);
                 }
-                Err(e) => ui.toast(&format!("Could not open that message: {e}")),
+                Err(e) => ui.toast_error("Could not open that message", &e),
             },
         );
     }
@@ -4505,7 +4833,7 @@ impl Ui {
                 },
                 move |result| {
                     let Ok((channel_id, before, after, target, authors, statuses)) = result else {
-                        ui.toast("That message could not be loaded.");
+                        ui.toast("That message could not be loaded");
                         return;
                     };
                     let post_id = target.id.clone();
@@ -5223,6 +5551,7 @@ impl Ui {
         let overlays =
             rhs::panel_should_overlay(self.narrow.get(), self.window.width(), &self.right.mode());
         self.overlay.set_collapsed(overlays);
+        self.right.set_overlaid(overlays);
     }
 
     /// Opens the card for a mention, which names a handle rather than an id.
@@ -5285,7 +5614,7 @@ impl Ui {
                         ui.state.borrow_mut().users.insert(id.clone(), user);
                         ui.show_profile(&id, &anchor);
                     }
-                    Err(_) => ui.toast("That person could not be looked up."),
+                    Err(_) => ui.toast("That person could not be looked up"),
                 },
             );
             return;
@@ -5352,6 +5681,8 @@ impl Ui {
                     return;
                 };
                 self.chat.set_uploading(paths.len());
+                self.uploads_in_flight
+                    .set(self.uploads_in_flight.get() + paths.len());
                 for path in paths {
                     self.upload(&channel_id, path);
                 }
@@ -5446,7 +5777,7 @@ impl Ui {
                         ui.dispatch(Action::SelectChannel(id));
                     }
                 }
-                Err(e) => ui.toast(&format!("Could not load that team: {e}")),
+                Err(e) => ui.toast_error("Could not load that team", &e),
             },
         );
     }
@@ -5476,6 +5807,9 @@ impl Ui {
                 self.split.set_show_content(true);
                 self.chat.set_loading(false);
                 self.refresh_messages();
+                // The row keeps its ListBox selection otherwise, and clicking
+                // the channel just left would not emit `row-selected` again.
+                self.channels.refresh(&self.state, &self.avatars);
                 self.refresh_call_ui();
                 self.schedule_snapshot();
             }
@@ -5486,13 +5820,29 @@ impl Ui {
 
     fn select_channel_inner(self: &Rc<Self>, channel_id: String, from_post_jump: bool) {
         self.split.set_show_content(true);
-        self.capture_scroll_anchor();
+        let already_open = self.state.borrow().current_channel.as_deref() == Some(&channel_id);
+        // Nothing is being left when the same channel is asked for a second
+        // time, and where the restore has got to so far is not where the
+        // reader was: capturing it here overwrote the saved anchor with the
+        // bottom of the cached block, moments before it was to be put back.
+        if !already_open {
+            self.capture_scroll_anchor();
+            // Priority belongs to the message being written here, not to the
+            // next one written anywhere.
+            self.chat.reset_priority();
+        }
         // Flush the outgoing channel's draft *before* the composer is pointed
         // at a new one, or the text would be filed under the wrong channel.
         self.save_draft();
         {
             let mut st = self.state.borrow_mut();
-            if st.current_channel.as_deref() == Some(channel_id.as_str()) {
+            // Asking for the channel already on screen is a no-op only once it
+            // has a feed that runs to the newest message. The cache restore
+            // makes a channel current before the server has said a word about
+            // it, and that selection still has a fetch owed to it — swallowing
+            // it here is what left a restored channel showing last session's
+            // messages until somebody happened to post.
+            if already_open && st.feeds.get(&channel_id).is_some_and(|feed| feed.at_latest) {
                 let (client, crt) = (st.client.clone(), st.crt_enabled);
                 drop(st);
                 if from_post_jump
@@ -5519,7 +5869,11 @@ impl Ui {
             (
                 st.client.clone(),
                 st.crt_enabled,
-                st.feeds.contains_key(&channel_id),
+                // Holding *a* block is not holding the current one. Only a
+                // feed that reaches the newest message spares us the fetch;
+                // one restored from the cache, or left behind by a jump into
+                // history, has to be brought up to date.
+                st.feeds.get(&channel_id).is_some_and(|feed| feed.at_latest),
             )
         };
 
@@ -5535,6 +5889,7 @@ impl Ui {
             // may take a while and the reader should not be looking at "this
             // is the beginning of…" in the meantime.
             self.refresh_messages();
+            self.show_cached_posts(&channel_id);
             let id = channel_id.clone();
             let fetch_client = client.clone();
             runtime::spawn(
@@ -5581,7 +5936,7 @@ impl Ui {
                         Err(e) => {
                             ui.chat.set_loading(false);
                             ui.refresh_messages();
-                            ui.toast(&format!("Could not load messages: {e}"));
+                            ui.toast_error("Could not load messages", &e);
                         }
                     }
                 },
@@ -5612,6 +5967,56 @@ impl Ui {
         self.mark_channel_viewed(channel_id, client, crt);
     }
 
+    /// Puts the channel's posts from the local store on screen while the
+    /// server is still being asked, so a slow network shows last time's
+    /// conversation instead of a spinner. The feed is left short of
+    /// `at_latest`, and whichever answer lands second never replaces the server's.
+    fn show_cached_posts(self: &Rc<Self>, channel_id: &str) {
+        if self.state.borrow().feeds.contains_key(channel_id) {
+            return;
+        }
+        let Some(store) = self.store.borrow().clone() else {
+            return;
+        };
+        let channel_id = channel_id.to_string();
+        let anchor = self.state.borrow().scroll_anchors.get(&channel_id).cloned();
+        let ui = self.clone();
+        runtime::spawn(
+            async move {
+                let posts = match anchor.as_deref() {
+                    Some(post_id) => match store.posts_around(&channel_id, post_id, 10, 10).await {
+                        Ok(posts) if !posts.is_empty() => Ok(posts),
+                        Ok(_) => store.posts(&channel_id, INITIAL_POSTS as usize).await,
+                        Err(error) => Err(error),
+                    },
+                    None => store.posts(&channel_id, INITIAL_POSTS as usize).await,
+                };
+                (channel_id, anchor, posts)
+            },
+            move |(channel_id, anchor, posts)| {
+                let Ok(posts) = posts else { return };
+                if posts.is_empty() {
+                    return;
+                }
+                {
+                    let mut st = ui.state.borrow_mut();
+                    if st.feeds.contains_key(&channel_id) {
+                        return;
+                    }
+                    st.feeds
+                        .insert(channel_id.clone(), ChannelFeed::from_posts(posts));
+                    if st.current_channel.as_deref() != Some(channel_id.as_str()) {
+                        return;
+                    }
+                }
+                ui.refresh_messages();
+                if let Some(anchor) = anchor {
+                    ui.chat.restore_anchor(&anchor);
+                }
+            },
+        );
+    }
+
     /// Sync the current read position to Mattermost and clear the local unread
     /// counters. Inbox post jumps use this even when their channel was already
     /// selected, because that path does not otherwise re-enter channel setup.
@@ -5626,6 +6031,9 @@ impl Ui {
             async move { client.view_channel(&id, "", crt).await },
             |_| {},
         );
+        if let Some(app) = self.window.application() {
+            notify::withdraw(&app, &channel_id);
+        }
 
         {
             let mut st = self.state.borrow_mut();
@@ -5662,7 +6070,7 @@ impl Ui {
                     ui.channels.refresh(&ui.state, &ui.avatars);
                     ui.dispatch(Action::SelectChannel(id));
                 }
-                Err(e) => ui.toast(&format!("Could not open that conversation: {e}")),
+                Err(e) => ui.toast_error("Could not open that conversation", &e),
             },
         );
     }
@@ -5773,7 +6181,7 @@ impl Ui {
                     }
                 }
                 Err(e) => {
-                    ui.toast(&format!("Could not load the thread: {e}"));
+                    ui.toast_error("Could not load the thread", &e);
                     // Stop the panel claiming it is still loading. Whatever we
                     // hold of the root is better than a spinner that never
                     // resolves.
@@ -5898,6 +6306,13 @@ impl Ui {
     // ---------------------------------------------------------------- posting
 
     fn send_message(self: &Rc<Self>, text: String, root_id: Option<String>) {
+        // Sent while a file is still uploading — paste, Enter. The file is
+        // part of the message, so the message waits for it rather than going
+        // without it.
+        if root_id.is_none() && self.uploads_in_flight.get() > 0 {
+            self.send_after_upload.replace(Some(text));
+            return;
+        }
         let (client, channel_id, me, file_ids) = {
             let mut st = self.state.borrow_mut();
             let channel = match &root_id {
@@ -5950,6 +6365,7 @@ impl Ui {
         // come through here, so the rule that your own message brings you to
         // the bottom lives here rather than at either call site.
         self.chat.follow_own_post(&optimistic, &self.state);
+        self.right.follow_own_reply(&optimistic);
 
         let ui = self.clone();
         let reply_to = root_id.clone();
@@ -5990,7 +6406,7 @@ impl Ui {
                     ui.refresh_messages();
                 }
                 Err(e) => {
-                    ui.toast(&format!("Message not sent: {e}"));
+                    ui.toast_error("Message not sent", &e);
                     // Take the optimistic copy back down: leaving it there
                     // would claim the message was sent.
                     ui.state.borrow_mut().remove_post(&placeholder_id);
@@ -6041,7 +6457,7 @@ impl Ui {
             },
             move |result| {
                 if let Err(e) = result {
-                    ui.toast(&format!("Reaction failed: {e}"));
+                    ui.toast_error("Reaction failed", &e);
                     // Put it back the way it was.
                     ui.state
                         .borrow_mut()
@@ -6094,6 +6510,8 @@ impl Ui {
         let mut refetch_post: Option<String> = None;
         let mut forget_avatar: Option<String> = None;
         let mut notify_about: Option<mattermost_api::ws::Posted> = None;
+        // Channels read on another device, whose notifications are stale now.
+        let mut read_elsewhere: Vec<String> = Vec::new();
         // Reading a message as it lands is not something to be told about, but
         // only while the window is actually in front of the person.
         let focused_channel = self
@@ -6234,6 +6652,8 @@ impl Ui {
                     // default rather than an Option compare.
                     if st.statuses.insert(user_id, presence).unwrap_or_default() != presence {
                         redraw_messages = true;
+                        // DM rows and the account button carry the same dot.
+                        redraw_sidebar = true;
                     }
                 }
                 // Another session marked a channel unread; mirror the counters
@@ -6269,6 +6689,7 @@ impl Ui {
                 }
                 Event::ChannelsViewed { channel_times } => {
                     // Another session read something; mirror it.
+                    read_elsewhere.extend(channel_times.keys().cloned());
                     for (channel_id, at) in channel_times {
                         let totals = st
                             .channels
@@ -6344,7 +6765,13 @@ impl Ui {
                     &posted.post.channel_id,
                     title.trim_start_matches(" — "),
                     &notify::body(&posted),
+                    self.notification_sound(),
                 );
+            }
+        }
+        if let Some(app) = self.window.application() {
+            for channel_id in &read_elsewhere {
+                notify::withdraw(&app, channel_id);
             }
         }
         if reload_teams {
@@ -6459,12 +6886,30 @@ async fn hydrate_authors(
 /// to offer — its account was already proven live — so it passes `None`.
 fn bootstrap(ui: Rc<Ui>, on_auth_failure: Option<Box<dyn FnOnce()>>) {
     let client = ui.state.borrow().client.clone();
+    let pointer = crate::cache::load(client.site_url());
+    // Whether last time's picture will be on screen if the server is not.
+    let had_cache = pointer.is_some();
+
+    // Where the reader was sitting in each channel, put back before anything
+    // can open one. Both the store load below and the first `select_channel`
+    // consult these, and either may land first, so they cannot wait on a disk
+    // read the way they used to.
+    if let Some(pointer) = &pointer {
+        ui.state
+            .borrow_mut()
+            .scroll_anchors
+            .clone_from(&pointer.scroll_anchors);
+    }
+    // Only the team comes back from last time. Launch lands on the empty page
+    // rather than reopening the last channel (issue #7), so the channel the
+    // snapshot remembers is not handed to `Bootstrap` and no cached posts are
+    // read for it.
+    let preferred_team = pointer.as_ref().and_then(|p| p.current_team.clone());
 
     // Draw last time's picture first. Everything here is replaced the moment
     // the real data lands; it is on screen so that launching the app shows
     // your channels instead of an empty window for the length of a round trip.
     {
-        let pointer = crate::cache::load(client.site_url());
         let server = client.site_url().to_string();
         let ui = ui.clone();
         runtime::spawn(
@@ -6497,64 +6942,16 @@ fn bootstrap(ui: Rc<Ui>, on_auth_failure: Option<Box<dyn FnOnce()>>) {
                         if st.current_team.is_none() {
                             st.current_team = pointer.current_team.clone();
                         }
-                        st.scroll_anchors.clone_from(&pointer.scroll_anchors);
                     }
                 }
                 ui.refresh_all();
-
-                // And the messages for wherever we were, so the conversation
-                // is there too rather than just the list around it.
-                if let Some(channel_id) = pointer
-                    .as_ref()
-                    .and_then(|p| p.current_channel.clone())
-                    .filter(|id| ui.state.borrow().current_channel.as_deref() != Some(id.as_str()))
-                {
-                    let anchor = pointer
-                        .as_ref()
-                        .and_then(|p| p.scroll_anchors.get(&channel_id).cloned());
-                    let ui = ui.clone();
-                    runtime::spawn(
-                        async move {
-                            let posts = if let Some(post_id) = anchor.as_deref() {
-                                let around = store.posts_around(&channel_id, post_id, 10, 10).await;
-                                match around {
-                                    Ok(posts) if !posts.is_empty() => Ok(posts),
-                                    Ok(_) => store.posts(&channel_id, INITIAL_POSTS as usize).await,
-                                    Err(error) => Err(error),
-                                }
-                            } else {
-                                store.posts(&channel_id, INITIAL_POSTS as usize).await
-                            };
-                            (channel_id, anchor, posts)
-                        },
-                        move |(channel_id, anchor, posts)| {
-                            let Ok(posts) = posts else { return };
-                            if posts.is_empty() {
-                                return;
-                            }
-                            {
-                                let mut st = ui.state.borrow_mut();
-                                st.feeds
-                                    .entry(channel_id.clone())
-                                    .or_insert_with(|| ChannelFeed::from_posts(posts));
-                                let current = st.current_channel.take();
-                                st.current_channel =
-                                    shortcuts::startup_channel(current, Some(channel_id));
-                            }
-                            ui.refresh_messages();
-                            if let Some(anchor) = anchor {
-                                ui.chat.restore_anchor(&anchor);
-                            }
-                        },
-                    );
-                }
             },
         );
     }
 
     runtime::spawn(
         async move {
-            let boot = Bootstrap::run(&client, None, None, 0).await?;
+            let boot = Bootstrap::run(&client, preferred_team.as_deref(), None, 0).await?;
             // Calls are optional: the plugin may not be installed.
             let gomon = gomon::plugin::is_enabled(&client)
                 .await
@@ -6577,7 +6974,7 @@ fn bootstrap(ui: Rc<Ui>, on_auth_failure: Option<Box<dyn FnOnce()>>) {
                             crate::cache::clear();
                             fallback();
                         }
-                        _ => ui.toast(&format!("Could not load your account: {e}")),
+                        _ => ui.show_load_failure(&e, had_cache),
                     }
                     return;
                 }
@@ -6640,6 +7037,8 @@ fn bootstrap(ui: Rc<Ui>, on_auth_failure: Option<Box<dyn FnOnce()>>) {
             let ws = runtime::with_runtime(|| WebSocket::connect(ws_url, token));
             ui.state.borrow_mut().ws = Some(ws.clone());
 
+            poll_presence(&ui);
+
             let subscription = ws.subscribe();
             runtime::spawn_stream(
                 move |tx| async move {
@@ -6651,7 +7050,15 @@ fn bootstrap(ui: Rc<Ui>, on_auth_failure: Option<Box<dyn FnOnce()>>) {
                                     break; // the window went away
                                 }
                             }
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            // Events were dropped on the floor, and any of
+                            // them could have been a message: catch up the
+                            // way a failed resume does.
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                                tracing::warn!(n, "websocket events dropped; resyncing");
+                                if tx.send(WsUpdate::MissedMessages).await.is_err() {
+                                    break;
+                                }
+                            }
                             Err(_) => break,
                         }
                     }
@@ -6679,13 +7086,67 @@ fn bootstrap(ui: Rc<Ui>, on_auth_failure: Option<Box<dyn FnOnce()>>) {
                             ui.chat.set_connection_problem(Some(&if will_retry {
                                 "Reconnecting…".to_string()
                             } else {
-                                format!("Disconnected: {reason}")
+                                format!("Disconnected: {}", glib::markup_escape_text(&reason))
                             }));
                         }
                         _ => {}
                     }
                 },
             );
+        },
+    );
+}
+
+/// How often presence is re-asked for; the webapp's `STATUS_INTERVAL`.
+const PRESENCE_POLL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Keeps other people's presence dots honest.
+///
+/// The server publishes `status_change` to the affected user's own sessions
+/// only (`PlatformService::BroadcastStatus` sets the event's user id), so
+/// someone else going away, auto-away included, never reaches this socket.
+/// Mattermost's own clients poll `/users/status/ids` once a minute for the
+/// same reason; without this a long-running window keeps the green dot it saw
+/// at startup. The first round runs straight away: nothing else ever asks
+/// for my own status, so the account button would read offline until then.
+fn poll_presence(ui: &Rc<Ui>) {
+    refresh_presence(ui);
+    let weak = Rc::downgrade(ui);
+    glib::timeout_add_local(PRESENCE_POLL, move || {
+        let Some(ui) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        refresh_presence(&ui);
+        glib::ControlFlow::Continue
+    });
+}
+
+fn refresh_presence(ui: &Rc<Ui>) {
+    let (client, ids) = {
+        let st = ui.state.borrow();
+        (st.client.clone(), st.presence_watch_ids())
+    };
+    if ids.is_empty() {
+        return;
+    }
+    let ui = ui.clone();
+    runtime::spawn(
+        async move {
+            let mut statuses = Vec::new();
+            // Batched only to keep one request body modest; a long session
+            // collects every author it has drawn.
+            for chunk in ids.chunks(200) {
+                statuses.extend(client.statuses_by_ids(chunk).await.unwrap_or_default());
+            }
+            statuses
+        },
+        move |statuses| {
+            ui.state.borrow_mut().apply_statuses(statuses);
+            // Unconditionally: a custom status that expired since the last
+            // tick sends no event, and only a redraw drops it. Both refreshes
+            // are revision-guarded, so rows that did not change stay put.
+            ui.channels.refresh(&ui.state, &ui.avatars);
+            ui.refresh_messages();
         },
     );
 }
