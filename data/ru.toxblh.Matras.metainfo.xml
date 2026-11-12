@@ -38,6 +38,20 @@
   </content_rating>
 
   <releases>
+    <release version="1.1.0" date="2026-11-13">
+      <description>
+        <ul>
+          <li>Calls go through gomon: video grid and stage, chat, people and lobby, recording, guest links and phone dial-in in the call view</li>
+          <li>The composer floats over the conversation, with an emoji button, recently used and server custom emoji, and custom emoji shown as pictures while you type</li>
+          <li>Composer options open as a menu on the desktop and as a bottom sheet on a phone, with message priority as a submenu</li>
+          <li>Up in an empty composer edits your last message</li>
+          <li>Notifications name the sender the way the server is set to and show their avatar</li>
+          <li>Videos show a still and play in place; bare links are linked and link cards show their pictures</li>
+          <li>A pasted picture is sent on Ctrl+V on any keyboard layout, and Ctrl+K finds people</li>
+          <li>Cached posts show while the server is still answering, and the event stream resyncs after an overflow</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.1" date="2026-10-23">
       <description>
         <p>A pass over the GNOME Human Interface Guidelines:</p>
