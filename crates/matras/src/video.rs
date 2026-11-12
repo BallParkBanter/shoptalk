@@ -39,7 +39,8 @@ pub use pipe::{cameras, pick_screen, VideoSender};
 
 #[cfg(not(feature = "video"))]
 pub use stub::{
-    cameras, labelled, pick_screen, pip, preview, show_remote, Feed, Pip, RemoteView, VideoSender,
+    cameras, labelled, pick_screen, pip, preview, show_remote, size_pip, Feed, Pip, RemoteView,
+    VideoSender,
 };
 
 /// One decoded video, shown in as many pictures as want it — the corner
@@ -205,19 +206,25 @@ pub fn pip(container: &gtk::Box, title: &str, feed: &Feed) -> Pip {
     feed.attach(&picture);
     let frame = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .width_request(PIP_WIDTH)
         .height_request(PIP_HEIGHT)
         .overflow(gtk::Overflow::Hidden)
         .tooltip_text(format!("{title} — click to expand"))
         .build();
     frame.add_css_class("video-pip");
     frame.append(&labelled(&picture, title));
+    size_pip(&frame, container.has_css_class("docked"));
 
     let click = gtk::GestureClick::new();
     click.connect_released({
         let frame = frame.clone();
         let title = title.to_string();
+        let container = container.clone();
         move |_, _, _, _| {
+            // Docked in the sidebar there is no room to grow: open the stage.
+            if container.has_css_class("docked") {
+                let _ = frame.activate_action("win.call-stage", None);
+                return;
+            }
             let expanded = frame.width_request() == PIP_WIDTH;
             frame.set_width_request(if expanded { BIG_WIDTH } else { PIP_WIDTH });
             frame.set_height_request(if expanded { BIG_HEIGHT } else { PIP_HEIGHT });
@@ -236,6 +243,13 @@ pub fn pip(container: &gtk::Box, title: &str, feed: &Feed) -> Pip {
         container: container.clone(),
         widget: frame.upcast(),
     }
+}
+
+/// Docked thumbnails fill the sidebar's width; floating ones keep their own.
+#[cfg(feature = "video")]
+pub fn size_pip(frame: &impl IsA<gtk::Widget>, docked: bool) {
+    frame.set_width_request(if docked { -1 } else { PIP_WIDTH });
+    frame.set_height_request(PIP_HEIGHT);
 }
 
 /// `picture` sized by its parent rather than by the video, with `title` in
@@ -344,6 +358,8 @@ mod stub {
     pub fn pip(_container: &gtk::Box, _title: &str, _feed: &Feed) -> Pip {
         Pip(())
     }
+
+    pub fn size_pip(_frame: &impl gtk::prelude::IsA<gtk::Widget>, _docked: bool) {}
 
     pub fn preview(_sender: &mut VideoSender) -> Option<Feed> {
         None
@@ -795,5 +811,55 @@ encoding-name={encoding},payload={payload_type} \
                     .unwrap_or_else(|e| panic!("{launch}\n\nfailed to parse: {e}"));
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "video"))]
+mod dock_tests {
+    use super::*;
+
+    /// A video docked in the sidebar fills its width and a click on it opens
+    /// the stage; a floating one keeps its size and grows in place.
+    #[test]
+    fn docked_pip_click_opens_the_stage() {
+        if gtk::init().is_err() {
+            eprintln!("no display: docked pip test skipped");
+            return;
+        }
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        let group = gtk::gio::SimpleActionGroup::new();
+        let action = gtk::gio::SimpleAction::new("call-stage", None);
+        action.connect_activate({
+            let opened = opened.clone();
+            move |_, _| opened.set(opened.get() + 1)
+        });
+        group.add_action(&action);
+
+        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        container.insert_action_group("win", Some(&group));
+        let (_tx, rx) = async_channel::unbounded();
+        let feed = Feed::from_frames(rx);
+        let click = |w: &gtk::Widget| {
+            let gesture = w
+                .observe_controllers()
+                .into_iter()
+                .find_map(|c| c.ok()?.downcast::<gtk::GestureClick>().ok())
+                .expect("a click gesture");
+            gesture.emit_by_name::<()>("released", &[&1i32, &0f64, &0f64]);
+        };
+
+        let floating = pip(&container, "Lena", &feed);
+        assert_eq!(floating.widget.width_request(), PIP_WIDTH);
+        click(&floating.widget);
+        assert_eq!(floating.widget.width_request(), BIG_WIDTH, "grows in place");
+        assert_eq!(opened.get(), 0);
+        drop(floating);
+
+        container.add_css_class("docked");
+        let docked = pip(&container, "Lena", &feed);
+        assert_eq!(docked.widget.width_request(), -1, "fills the sidebar");
+        click(&docked.widget);
+        assert_eq!(docked.widget.width_request(), -1, "does not grow");
+        assert_eq!(opened.get(), 1, "opens the stage");
     }
 }

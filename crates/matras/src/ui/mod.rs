@@ -1056,8 +1056,8 @@ fn build_session_ui(
 
     // Remote video floats over the panes rather than in them: a share is
     // something you glance at while carrying on reading.
-    // Top right, stacked: the bottom left is the call dock's, and a row of
-    // them would not fit a phone.
+    // On a phone: top right, stacked, small. With the sidebar up it docks
+    // above the call dock instead (`place_videos`), as huddles do.
     let videos = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(8)
@@ -1093,6 +1093,7 @@ fn build_session_ui(
         right: right.clone(),
         overlay: overlay.clone(),
         videos: videos.clone(),
+        video_overlay: video_overlay.clone(),
         video_views: RefCell::new(HashMap::new()),
         local_views: RefCell::new(HashMap::new()),
         incoming: RefCell::new(None),
@@ -1233,6 +1234,13 @@ fn build_session_ui(
         });
         window.add_action(&entry);
     }
+    // A click on a docked video: there is no room to grow it in the sidebar.
+    let stage_action = gtk::gio::SimpleAction::new("call-stage", None);
+    stage_action.connect_activate({
+        let ui = ui.clone();
+        move |_, _| ui.set_stage_open(true)
+    });
+    window.add_action(&stage_action);
 
     if let Some(app) = window.application() {
         // The shortcuts a chat client is expected to have. Anything reachable
@@ -1364,6 +1372,8 @@ struct Ui {
     /// Where remote screens and cameras are shown, keyed by the media session
     /// they belong to.
     videos: gtk::Box,
+    /// The videos' home when they float (a phone): over every pane.
+    video_overlay: gtk::Overlay,
     video_views: RefCell<HashMap<String, video::RemoteView>>,
     /// Our own camera and screen: the feed (for the stage) and the corner
     /// thumbnail. Keyed `camera` / `screen`.
@@ -5153,15 +5163,56 @@ impl Ui {
     /// the only option: a widget cannot be in two places, and duplicating it
     /// would duplicate its state along with it.
     fn place_dock(&self, into_chat: bool) {
-        if self.dock_in_chat.get() == into_chat {
+        if self.dock_in_chat.get() != into_chat {
+            self.host_toolbar().remove(&self.dock.widget);
+            self.host_toolbar().set_reveal_bottom_bars(false);
+            self.dock_in_chat.set(into_chat);
+            self.host_toolbar().add_bottom_bar(&self.dock.widget);
+            self.host_toolbar()
+                .set_reveal_bottom_bars(self.dock_visible.get());
+        }
+        self.place_videos(!self.split.is_collapsed());
+    }
+
+    /// With the sidebar on screen the videos sit in it, right above the call
+    /// dock, and stay there; on a phone they float in the top right corner.
+    fn place_videos(&self, docked: bool) {
+        let videos = &self.videos;
+        if videos.has_css_class("docked") == docked {
             return;
         }
-        self.host_toolbar().remove(&self.dock.widget);
-        self.host_toolbar().set_reveal_bottom_bars(false);
-        self.dock_in_chat.set(into_chat);
-        self.host_toolbar().add_bottom_bar(&self.dock.widget);
-        self.host_toolbar()
-            .set_reveal_bottom_bars(self.dock_visible.get());
+        let sidebar = &self.channels.widget;
+        if docked {
+            // Wide means the dock is in the sidebar. Bottom bars stack in the
+            // order they are added, so the dock goes back in after.
+            self.video_overlay.remove_overlay(videos);
+            sidebar.remove(&self.dock.widget);
+            sidebar.add_bottom_bar(videos);
+            sidebar.add_bottom_bar(&self.dock.widget);
+            videos.add_css_class("docked");
+        } else {
+            sidebar.remove(videos);
+            self.video_overlay.add_overlay(videos);
+            videos.remove_css_class("docked");
+        }
+        videos.set_halign(if docked {
+            gtk::Align::Fill
+        } else {
+            gtk::Align::End
+        });
+        videos.set_valign(if docked {
+            gtk::Align::End
+        } else {
+            gtk::Align::Start
+        });
+        videos.set_margin_start(if docked { 8 } else { 0 });
+        videos.set_margin_end(if docked { 8 } else { 12 });
+        videos.set_margin_top(if docked { 8 } else { 56 });
+        let mut child = videos.first_child();
+        while let Some(c) = child {
+            video::size_pip(&c, docked);
+            child = c.next_sibling();
+        }
     }
 
     /// A thread is a place you read alongside the conversation, so it earns a
