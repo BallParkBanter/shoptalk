@@ -821,6 +821,7 @@ fn restore_session(
         false,
     )));
     let ui = build_session_ui(window, toasts, state);
+    demo_notify(&ui);
     bootstrap(ui, Some(Box::new(show_login)));
 }
 
@@ -838,6 +839,7 @@ fn start_session(
         false,
     )));
     let ui = build_session_ui(window, toasts, state);
+    demo_notify(&ui);
     // The account here was already proven live (a fresh login, or the
     // dev-shortcut password login), so there is no stale token to fall back
     // from — unlike `restore_session`'s untested one.
@@ -953,11 +955,43 @@ pub fn start_demo(window: &adw::ApplicationWindow, toasts: &adw::ToastOverlay) {
             ui.post_action(post_id, PostAction::Edit);
         }
     }
+    demo_notify(&ui);
     if std::env::var_os("MATRAS_DEMO_CALL").is_some() {
         ui.dock.show_demo_preview(true);
         ui.dock_visible.set(true);
         ui.host_toolbar().set_reveal_bottom_bars(true);
     }
+}
+
+/// `MATRAS_DEMO_NOTIFY=1`: a banner from the first DM partner, as a message
+/// from them would raise it — after a moment, so their picture has arrived.
+fn demo_notify(ui: &Rc<Ui>) {
+    // The value picks whom by a piece of their name; "1" takes anyone.
+    let Some(who) = std::env::var("MATRAS_DEMO_NOTIFY").ok() else {
+        return;
+    };
+    let ui = ui.clone();
+    glib::timeout_add_local_once(std::time::Duration::from_secs(8), move || {
+        let (user_id, name, channel_id) = {
+            let st = ui.state.borrow();
+            let Some((channel, user)) = st.channels.values().find_map(|c| {
+                let user = st.users.get(c.dm_teammate_id(&st.me.id)?)?;
+                let named = who == "1"
+                    || st.display_name(user).contains(&who)
+                    || user.username.contains(&who);
+                named.then_some((c, user))
+            }) else {
+                return;
+            };
+            (user.id.clone(), st.display_name(user), channel.id.clone())
+        };
+        let (title, body) = notify::heading("D", &name, &name, "Тестовое уведомление");
+        let icon = notify::avatar_icon(&ui.avatars, &user_id);
+        tracing::debug!(%name, has_icon = icon.is_some(), "demo notification");
+        if let Some(app) = ui.window.application() {
+            notify::send(&app, &channel_id, &title, &body, icon.as_ref());
+        }
+    });
 }
 
 /// Builds the window contents and starts the action loop.
@@ -2251,7 +2285,14 @@ impl Ui {
                     text => text.to_string(),
                 };
                 if let Some(app) = self.window.application() {
-                    notify::show(&app, &channel_id, &title, &body, self.notification_sound());
+                    notify::show(
+                        &app,
+                        &channel_id,
+                        &title,
+                        &body,
+                        None,
+                        self.notification_sound(),
+                    );
                 }
             }
             // Authoritative count, so it replaces ours rather than adjusting it.
@@ -6781,17 +6822,35 @@ impl Ui {
         }
 
         if let Some(posted) = notify_about {
-            let title = if posted.channel_display_name.is_empty() {
-                posted.sender_name.clone()
-            } else {
-                format!("{} — {}", posted.sender_name, posted.channel_display_name)
+            // Named the way the feed names people (the server's "Teammate
+            // Name Display"), not by the raw @username the event carries.
+            let (sender, channel) = {
+                let st = self.state.borrow();
+                let sender = st
+                    .users
+                    .get(&posted.post.user_id)
+                    .map(|user| st.display_name(user))
+                    .unwrap_or_else(|| posted.sender_name.trim_start_matches('@').to_string());
+                let channel = st
+                    .channel(&posted.post.channel_id)
+                    .map(|channel| st.channel_title(channel))
+                    .unwrap_or_else(|| posted.channel_display_name.clone());
+                (sender, channel)
             };
+            let (title, body) = notify::heading(
+                &posted.channel_type,
+                &sender,
+                &channel,
+                &notify::body(&posted),
+            );
+            let icon = notify::avatar_icon(&self.avatars, &posted.post.user_id);
             if let Some(app) = self.window.application() {
                 notify::show(
                     &app,
                     &posted.post.channel_id,
-                    title.trim_start_matches(" — "),
-                    &notify::body(&posted),
+                    &title,
+                    &body,
+                    icon.as_ref(),
                     self.notification_sound(),
                 );
             }

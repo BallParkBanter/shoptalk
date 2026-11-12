@@ -95,20 +95,110 @@ pub fn should_notify(
 /// While one of our windows is the active one the person is already looking
 /// at the app, so a banner on top of it is noise: only the sound plays (when
 /// `sound` is on, which is the account's "Notification sound").
-pub fn show(app: &gtk::Application, channel_id: &str, title: &str, body: &str, sound: bool) {
+pub fn show(
+    app: &gtk::Application,
+    channel_id: &str,
+    title: &str,
+    body: &str,
+    icon: Option<&gtk::gio::Icon>,
+    sound: bool,
+) {
     if app.windows().iter().any(|window| window.is_active()) {
         if sound {
             play_sound();
         }
         return;
     }
+    send(app, channel_id, title, body, icon);
+}
+
+/// Raises the banner whether or not a window of ours is active.
+pub fn send(
+    app: &gtk::Application,
+    channel_id: &str,
+    title: &str,
+    body: &str,
+    icon: Option<&gtk::gio::Icon>,
+) {
     let notification = gtk::gio::Notification::new(title);
     notification.set_body(Some(body));
+    if let Some(icon) = icon {
+        notification.set_icon(icon);
+    }
     notification.set_priority(gtk::gio::NotificationPriority::Normal);
     notification
         .set_default_action_and_target_value("app.open-channel", Some(&channel_id.to_variant()));
     app.send_notification(Some(channel_id), &notification);
 }
+
+/// Title and body: a direct message is the person, so their name heads it;
+/// anywhere else the channel does and the line says who spoke.
+pub fn heading(channel_type: &str, sender: &str, channel: &str, text: &str) -> (String, String) {
+    if channel_type == "D" || channel.is_empty() {
+        (sender.to_string(), text.to_string())
+    } else {
+        (channel.to_string(), format!("{sender}: {text}"))
+    }
+}
+
+/// The sender's face cut round, as a notification icon. Bytes rather than a
+/// file, since the portal outside a Flatpak cannot read our cache. `None`
+/// while the picture has not arrived (asking for it starts the fetch): the
+/// app icon stands in, as it did before.
+///
+/// Drawn with cairo because `adw::Avatar::draw_to_texture` needs a realized
+/// window and a notification may well have none.
+pub fn avatar_icon(avatars: &crate::avatars::Avatars, user_id: &str) -> Option<gtk::gio::Icon> {
+    let png = round_png(&avatars.texture(user_id)?)?;
+    Some(gtk::gio::BytesIcon::new(&png).upcast())
+}
+
+/// A picture scaled into an `ICON_SIZE` circle, as PNG.
+fn round_png(texture: &gtk::gdk::Texture) -> Option<gtk::glib::Bytes> {
+    use gtk::cairo;
+    let (width, height) = (texture.width(), texture.height());
+    // GDK's default download format is cairo's ARGB32 on this byte order.
+    let stride = width as usize * 4;
+    let mut pixels = vec![0u8; stride * height as usize];
+    texture.download(&mut pixels, stride);
+    let source = cairo::ImageSurface::create_for_data(
+        pixels,
+        cairo::Format::ARgb32,
+        width,
+        height,
+        stride as i32,
+    )
+    .ok()?;
+    let mut round =
+        cairo::ImageSurface::create(cairo::Format::ARgb32, ICON_SIZE, ICON_SIZE).ok()?;
+    {
+        let cr = cairo::Context::new(&round).ok()?;
+        let half = f64::from(ICON_SIZE) / 2.0;
+        cr.arc(half, half, half, 0.0, std::f64::consts::TAU);
+        cr.clip();
+        cr.scale(
+            f64::from(ICON_SIZE) / f64::from(width),
+            f64::from(ICON_SIZE) / f64::from(height),
+        );
+        cr.set_source_surface(&source, 0.0, 0.0).ok()?;
+        cr.source().set_filter(cairo::Filter::Good);
+        cr.paint().ok()?;
+    }
+    round.flush();
+    let stride = round.stride() as usize;
+    let data = gtk::glib::Bytes::from(&*round.data().ok()?);
+    let png = gtk::gdk::MemoryTexture::new(
+        ICON_SIZE,
+        ICON_SIZE,
+        gtk::gdk::MemoryFormat::B8g8r8a8Premultiplied,
+        &data,
+        stride,
+    )
+    .save_to_png_bytes();
+    Some(png)
+}
+
+const ICON_SIZE: i32 = 128;
 
 /// Takes back the channel's notification: it has been read, here or on
 /// another device, so it is no longer news.
@@ -311,6 +401,39 @@ mod tests {
         let mut post = posted("them", "O", &[]);
         post.post.message = "**Deploy** is _done_ & `green`, see [logs](https://x)".into();
         assert_eq!(body(&post), "Deploy is done &  green , see logs");
+    }
+
+    #[test]
+    fn a_direct_message_is_headed_by_the_person_a_channel_by_its_name() {
+        assert_eq!(
+            heading("D", "Шустер Олеся", "Шустер Олеся", "привет"),
+            ("Шустер Олеся".into(), "привет".into())
+        );
+        assert_eq!(
+            heading("O", "Шустер Олеся", "Town Square", "привет"),
+            ("Town Square".into(), "Шустер Олеся: привет".into())
+        );
+    }
+
+    #[test]
+    fn the_avatar_icon_is_cut_round() {
+        let red = gtk::glib::Bytes::from(&[0u8, 0, 255, 255].repeat(16 * 16)[..]);
+        let square = gtk::gdk::MemoryTexture::new(
+            16,
+            16,
+            gtk::gdk::MemoryFormat::B8g8r8a8Premultiplied,
+            &red,
+            16 * 4,
+        );
+        let png = round_png(square.upcast_ref()).unwrap();
+        let round = gtk::gdk::Texture::from_bytes(&png).unwrap();
+        assert_eq!((round.width(), round.height()), (ICON_SIZE, ICON_SIZE));
+        let stride = ICON_SIZE as usize * 4;
+        let mut px = vec![0u8; stride * ICON_SIZE as usize];
+        round.download(&mut px, stride);
+        let at = |x: usize, y: usize| &px[y * stride + x * 4..][..4];
+        assert_eq!(at(0, 0)[3], 0, "the corner is cut away");
+        assert_eq!(at(64, 64), &[0, 0, 255, 255], "the middle is the picture");
     }
 
     #[test]
