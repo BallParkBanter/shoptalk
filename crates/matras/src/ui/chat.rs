@@ -17,7 +17,7 @@ use crate::ui::message::{self, MessageActions, RowOptions};
 pub(super) const COMPOSER_MIN_CONTENT_HEIGHT: i32 = 28;
 const COMPOSER_SINGLE_LINE_HEIGHT: i32 = COMPOSER_MIN_CONTENT_HEIGHT;
 pub(super) const COMPOSER_MAX_CONTENT_HEIGHT: i32 = 108;
-const COMPOSER_OPTIONS_BUTTON_WIDTH: i32 = 34;
+const COMPOSER_OPTIONS_BUTTON_WIDTH: i32 = 36;
 const COMPOSER_SEND_ICON: &str = "mail-send-symbolic";
 
 pub(super) fn scroll_trace_enabled() -> bool {
@@ -95,7 +95,13 @@ pub struct ChatView {
     connection: adw::Banner,
     typing: gtk::Label,
     attachments: gtk::Box,
-    edit_banner: adw::Banner,
+    /// "Editing message" above the text, inside the input card.
+    edit_preview: gtk::Box,
+    edit_text: gtk::Label,
+    /// What was in the composer when an edit began; it comes back after.
+    draft_before_edit: Rc<RefCell<Option<String>>>,
+    /// Watches the composer's height for [`pad_under`].
+    _bottom_size: gtk::WidgetPaintable,
     /// The post being edited, when the composer is in edit mode.
     editing: Rc<RefCell<Option<String>>>,
     /// Set while a draft is being put back, so the change it causes is not
@@ -619,15 +625,17 @@ impl ChatView {
             .wrap_mode(gtk::WrapMode::WordChar)
             .accepts_tab(false)
             .height_request(COMPOSER_SINGLE_LINE_HEIGHT)
-            .top_margin(4)
-            .bottom_margin(4)
-            .left_margin(8)
-            .right_margin(8)
+            .top_margin(6)
+            .bottom_margin(6)
+            .left_margin(12)
+            .right_margin(12)
             .build();
         entry.update_property(&[gtk::accessible::Property::Label("Message")]);
+        entry.add_css_class("message-input");
 
+        // The frame only caps the height; the card around it draws the field.
         let entry_frame = build_composer_frame(&entry);
-        entry_frame.add_css_class("composer-entry");
+        entry_frame.add_css_class("composer-input");
 
         let send = gtk::Button::builder()
             .icon_name(COMPOSER_SEND_ICON)
@@ -659,14 +667,12 @@ impl ChatView {
         let composer_actions = gtk::gio::SimpleActionGroup::new();
         composer_actions.add_action(&priority_action);
 
+        // Shiza's composer: round buttons standing apart from a raised card
+        // that holds the text, all floating over the end of the feed.
         let composer = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
-            .margin_top(6)
-            .margin_bottom(12)
-            .margin_start(12)
-            .margin_end(12)
             .build();
+        composer.add_css_class("composer-row");
         composer.insert_action_group("composer", Some(&composer_actions));
 
         // Keep the high-frequency composer controls reachable without
@@ -702,8 +708,48 @@ impl ChatView {
             }
         });
 
+        // Editing shows as a quote at the top of the card, not as a bar
+        // across the window: the mode sits where the text being changed is.
+        let edit_title = gtk::Label::builder()
+            .label("Editing Message")
+            .xalign(0.0)
+            .build();
+        edit_title.add_css_class("caption");
+        edit_title.add_css_class("dim-label");
+        let edit_text = gtk::Label::builder()
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        let edit_lines = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
+        edit_lines.append(&edit_title);
+        edit_lines.append(&edit_text);
+        let edit_cancel = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text("Cancel Editing")
+            .valign(gtk::Align::Center)
+            .build();
+        edit_cancel.add_css_class("flat");
+        edit_cancel.add_css_class("circular");
+        let edit_preview = gtk::Box::builder().visible(false).build();
+        edit_preview.add_css_class("reply-preview");
+        edit_preview.append(&edit_lines);
+        edit_preview.append(&edit_cancel);
+
+        let input_card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .build();
+        input_card.add_css_class("card");
+        input_card.add_css_class("chat-container");
+        input_card.append(&edit_preview);
+        input_card.append(&entry_frame);
+
         composer.append(&options);
-        composer.append(&entry_frame);
+        composer.append(&input_card);
         composer.append(&send);
 
         // Uploaded files wait here until a message carries them.
@@ -848,21 +894,17 @@ impl ChatView {
         });
 
         let editing: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-
-        // Editing is a mode, and a mode you cannot see is a trap: the banner
-        // says so and offers the way out.
-        let edit_banner = adw::Banner::builder()
-            .title("Editing a message")
-            .button_label("Cancel")
-            .revealed(false)
-            .build();
-        edit_banner.connect_button_clicked({
+        let draft_before_edit: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        edit_cancel.connect_clicked({
             let editing = editing.clone();
+            let draft = draft_before_edit.clone();
+            let preview = edit_preview.clone();
             let entry = entry.clone();
-            move |banner| {
+            move |_| {
                 *editing.borrow_mut() = None;
-                banner.set_revealed(false);
-                entry.buffer().set_text("");
+                preview.set_visible(false);
+                let draft = draft.borrow_mut().take().unwrap_or_default();
+                entry.buffer().set_text(&draft);
             }
         });
 
@@ -892,10 +934,20 @@ impl ChatView {
         conversation.append(&connection);
         conversation.append(&call_banner);
         conversation.append(&scroll_overlay);
-        conversation.append(&edit_banner);
-        conversation.append(&typing);
-        conversation.append(&attachments);
-        conversation.append(&composer);
+
+        // The feed runs on under the composer: the bottom is an overlay, and
+        // the list is padded by its height so the newest message can still
+        // scroll clear of it (Shiza's content page does the same).
+        let bottom = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .valign(gtk::Align::End)
+            .build();
+        bottom.add_css_class("chat-input-backdrop");
+        bottom.append(&typing);
+        bottom.append(&attachments);
+        bottom.append(&composer);
+        scroll_overlay.add_overlay(&bottom);
+        let bottom_size = pad_under(&bottom, &message_list, &scroller, &pinned_to_bottom);
 
         let placeholder = adw::StatusPage::builder()
             .icon_name("chat-message-new-symbolic")
@@ -972,7 +1024,10 @@ impl ChatView {
             agent_actions: Rc::new(RefCell::new(vec![catch_up.clone()])),
             typing,
             attachments,
-            edit_banner,
+            edit_preview,
+            edit_text,
+            draft_before_edit,
+            _bottom_size: bottom_size,
             editing,
             restoring,
             showing: RefCell::new(None),
@@ -1160,17 +1215,23 @@ impl ChatView {
     /// only ever one message being written at a time, and a separate box would
     /// be a second place to lose text in.
     pub fn begin_edit(&self, post_id: &str, text: &str) {
-        *self.editing.borrow_mut() = Some(post_id.to_string());
+        // Editing a second message keeps the draft from before the first.
+        if self.editing.replace(Some(post_id.to_string())).is_none() {
+            *self.draft_before_edit.borrow_mut() = Some(self.composer_text());
+        }
+        self.edit_text
+            .set_label(text.lines().next().unwrap_or_default());
+        self.edit_preview.set_visible(true);
         self.set_composer_text(text);
-        self.edit_banner.set_revealed(true);
         self.entry.grab_focus();
     }
 
-    /// Leaves edit mode, clearing the composer.
+    /// Leaves edit mode and puts back what was being written before it.
     pub fn end_edit(&self) {
         *self.editing.borrow_mut() = None;
-        self.edit_banner.set_revealed(false);
-        self.set_composer_text("");
+        self.edit_preview.set_visible(false);
+        let draft = self.draft_before_edit.borrow_mut().take();
+        self.set_composer_text(&draft.unwrap_or_default());
     }
 
     /// The post being edited, if any.
@@ -1219,6 +1280,13 @@ impl ChatView {
         let buffer = self.entry.buffer();
         buffer.place_cursor(&buffer.end_iter());
         *self.restoring.borrow_mut() = false;
+    }
+
+    /// Demo: scroll `px` up from where the feed is, as a reader's wheel would.
+    pub fn demo_scroll_up(&self, px: f64) {
+        if let Some(adj) = self.message_list.vadjustment() {
+            adj.set_value((adj.value() - px).max(0.0));
+        }
     }
 
     pub fn focus_composer(&self) {
@@ -2097,6 +2165,72 @@ pub(super) fn build_composer_frame(entry: &gtk::TextView) -> gtk::Frame {
     gtk::Frame::builder().hexpand(true).child(&scroller).build()
 }
 
+/// Pads the feed by the height of what floats over its end, and lifts the
+/// card's shadow once the reader scrolls away from the newest message.
+///
+/// Padding, not a margin: the list keeps the whole viewport, so rows scroll on
+/// under the composer, yet the last one can still be brought clear of it.
+fn pad_under(
+    bottom: &gtk::Box,
+    list: &gtk::ListView,
+    scroller: &gtk::ScrolledWindow,
+    pinned: &Rc<RefCell<bool>>,
+) -> gtk::WidgetPaintable {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let class = format!("chat-pad-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    list.add_css_class(&class);
+    scroller.vscrollbar().add_css_class(&class);
+    let provider = gtk::CssProvider::new();
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+
+    let height = Rc::new(Cell::new(-1));
+    let update = {
+        let bottom = bottom.downgrade();
+        let list = list.downgrade();
+        let pinned = pinned.clone();
+        move || {
+            let (Some(bottom), Some(list)) = (bottom.upgrade(), list.upgrade()) else {
+                return;
+            };
+            let h = bottom.height();
+            if height.replace(h) == h {
+                return;
+            }
+            provider.load_from_string(&format!(".{class} {{ padding-bottom: {h}px; }}"));
+            if *pinned.borrow() {
+                let items = list.model().map(|m| m.n_items()).unwrap_or(0);
+                scroll_list_to_newest(&list, items, "composer-resized");
+            }
+        }
+    };
+    // A paintable of the bottom says when its size changes, which no
+    // property of a box does.
+    let paintable = gtk::WidgetPaintable::new(Some(bottom));
+    paintable.connect_invalidate_size(move |_| update());
+
+    scroller.vadjustment().connect_value_changed({
+        let bottom = bottom.downgrade();
+        move |adj| {
+            if let Some(bottom) = bottom.upgrade() {
+                if at_live_edge(adj) {
+                    bottom.remove_css_class("scrolled-up");
+                } else {
+                    bottom.add_css_class("scrolled-up");
+                }
+            }
+        }
+    });
+    // It reports only while somebody holds it.
+    paintable
+}
+
 /// The compact composer menu keeps attachment, scheduling, and priority
 /// available while letting the message field use almost all of a phone width.
 /// Ctrl+V on whatever layout is active. A Russian layout reports the V key as
@@ -2418,6 +2552,63 @@ mod tests {
         };
         assert!(!ChatView::feed_shows(Some("c1"), &reply, true));
         assert!(ChatView::feed_shows(Some("c1"), &reply, false));
+    }
+
+    fn quiet_chat() -> ChatView {
+        ChatView::new(ChatCallbacks {
+            on_send: Box::new(|_| {}),
+            on_typing: Box::new(|_| {}),
+            on_attach: Box::new(|| {}),
+            on_files: Box::new(|_| {}),
+            on_complete: Box::new(|_| {}),
+            on_schedule: Box::new(|| {}),
+            on_scrollback: Box::new(|| {}),
+            on_agent: Box::new(|| {}),
+            on_call: Box::new(|| {}),
+            on_inbox: Box::new(|| {}),
+        })
+    }
+
+    /// Edit shows as a quote in the composer card; its close button and a
+    /// finished edit both put back the draft that was there before.
+    #[test]
+    fn editing_quotes_the_post_and_gives_the_draft_back() {
+        let ran = crate::gtk_test::run(|| {
+            let chat = quiet_chat();
+            // The composer floats over the feed rather than below it.
+            let scroller = chat.message_list.parent().expect("scroller");
+            assert_eq!(
+                chat.edit_preview.ancestor(gtk::Overlay::static_type()),
+                scroller.parent(),
+                "the composer is an overlay on the feed"
+            );
+
+            chat.set_composer_text("half a thought");
+            chat.begin_edit("p1", "old text\nsecond line");
+            assert!(chat.edit_preview.is_visible());
+            assert_eq!(chat.edit_text.label(), "old text");
+            assert_eq!(chat.composer_text(), "old text\nsecond line");
+            assert_eq!(chat.editing().as_deref(), Some("p1"));
+
+            let cancel = chat
+                .edit_preview
+                .last_child()
+                .and_downcast::<gtk::Button>()
+                .expect("the close button");
+            cancel.emit_clicked();
+            assert!(!chat.edit_preview.is_visible());
+            assert_eq!(chat.editing(), None);
+            assert_eq!(chat.composer_text(), "half a thought");
+
+            chat.begin_edit("p2", "another");
+            chat.begin_edit("p3", "and another");
+            chat.end_edit();
+            assert!(!chat.edit_preview.is_visible());
+            assert_eq!(chat.composer_text(), "half a thought");
+        });
+        if !ran {
+            eprintln!("no display: composer edit test skipped");
+        }
     }
 
     #[test]

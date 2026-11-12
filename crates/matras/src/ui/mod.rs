@@ -926,6 +926,34 @@ pub fn start_demo(window: &adw::ApplicationWindow, toasts: &adw::ToastOverlay) {
     if std::env::var_os("MATRAS_DEMO_DIALOG").is_some() {
         interactive::present(window, &crate::demo::interactive_dialog(), |_| {}, || {});
     }
+    // `MATRAS_DEMO_SCROLL_UP=<px>`: read back a little, so the feed shows
+    // running on under the composer.
+    if let Some(px) = std::env::var("MATRAS_DEMO_SCROLL_UP")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+    {
+        let chat = ui.chat.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || {
+            chat.demo_scroll_up(px)
+        });
+    }
+    // The post menu's Edit on our newest message in the open channel, through
+    // the same handler a click reaches.
+    if std::env::var_os("MATRAS_DEMO_EDIT").is_some() {
+        let mine = {
+            let st = ui.state.borrow();
+            st.current_channel
+                .as_ref()
+                .and_then(|id| st.feeds.get(id))
+                .and_then(|feed| feed.posts.iter().rev().find(|p| p.user_id == st.me.id))
+                .map(|p| p.id.clone())
+        };
+        if let Some(post_id) = mine {
+            ui.chat
+                .set_composer_text("A draft that comes back after the edit");
+            ui.post_action(post_id, PostAction::Edit);
+        }
+    }
     if std::env::var_os("MATRAS_DEMO_CALL").is_some() {
         ui.dock.show_demo_preview(true);
         ui.dock_visible.set(true);

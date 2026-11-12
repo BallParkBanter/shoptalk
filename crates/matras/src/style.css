@@ -21,6 +21,100 @@
   min-height: 26px;
 }
 
+/* ── conversation composer (Shiza's layout) ───────────────────────────
+   The feed scrolls on under the composer; a gradient fades it out behind
+   the controls. The text sits in a raised card, the buttons are round and
+   stand apart from it. */
+.chat-input-backdrop {
+  background-image: linear-gradient(to bottom,
+                                    alpha(@window_bg_color, 0),
+                                    alpha(@window_bg_color, 0.8));
+}
+
+.chat-container {
+  min-height: 48px;
+  background-color: @window_bg_color;
+  background-image: image(@card_bg_color);
+  box-shadow: 0 0 0 1px rgba(0, 0, 6, 0.03),
+              0 1px 3px 1px rgba(0, 0, 6, 0.07),
+              0 2px 6px 2px rgba(0, 0, 6, 0.03),
+              0 -8px 16px -8px transparent;
+  transition: box-shadow 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+.scrolled-up .chat-container {
+  box-shadow: 0 0 0 1px rgba(0, 0, 6, 0.03),
+              0 1px 3px 1px rgba(0, 0, 6, 0.07),
+              0 2px 6px 2px rgba(0, 0, 6, 0.03),
+              0 -8px 16px -8px rgba(0, 0, 0, 0.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  .scrolled-up .chat-container {
+    box-shadow: 0 0 0 1px rgba(0, 0, 6, 0.03),
+                0 1px 3px 1px rgba(0, 0, 6, 0.07),
+                0 2px 6px 2px rgba(0, 0, 6, 0.03),
+                0 -8px 16px -8px rgba(0, 0, 0, 0.24);
+  }
+}
+
+frame.composer-input,
+frame.composer-input > border {
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+textview.message-input,
+textview.message-input text {
+  background-color: transparent;
+}
+
+.composer-row {
+  margin: 6px 12px;
+  border-spacing: 8px;
+}
+
+.composer-row > button.circular,
+.composer-row > menubutton > button {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: 9999px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 6, 0.03),
+              0 1px 3px 1px rgba(0, 0, 6, 0.07),
+              0 2px 6px 2px rgba(0, 0, 6, 0.03);
+}
+
+.composer-row > menubutton > button {
+  background-color: @window_bg_color;
+  background-image: image(@card_bg_color);
+}
+
+.composer-row > menubutton > button:hover {
+  background-image: linear-gradient(alpha(currentColor, 0.06), alpha(currentColor, 0.06)),
+                    image(@card_bg_color);
+}
+
+.composer-row > menubutton > button:active,
+.composer-row > menubutton > button:checked {
+  background-image: linear-gradient(alpha(currentColor, 0.1), alpha(currentColor, 0.1)),
+                    image(@card_bg_color);
+}
+
+.composer-row > button,
+.composer-row > menubutton {
+  margin-bottom: 6px;
+}
+
+.reply-preview {
+  margin: 6px 0 0 12px;
+  padding: 3px 8px;
+  border-left: 2px solid @accent_bg_color;
+  border-radius: 0 8px 8px 0;
+}
+
 /* ── channel list ──────────────────────────────────────────────────────
    Adwaita paints a sidebar row edge to edge, which reads as a stack of cards
    once every row has an avatar in it. Fractal's answer, copied here: strip the
