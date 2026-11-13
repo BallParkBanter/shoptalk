@@ -225,31 +225,45 @@ fn play_sound() {
     PLAYING.with_borrow_mut(|playing| *playing = Some(media));
 }
 
+/// Pango markup without its markup.
+fn bare_text(markup: &str) -> String {
+    // Every `<` left in the markup opens a tag (text is escaped), and `<a>` is
+    // GtkLabel's, which Pango's parser refuses — so the tags go by hand and
+    // Pango only unescapes what is left.
+    let mut bare = String::with_capacity(markup.len());
+    let mut in_tag = false;
+    for ch in markup.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => bare.push(ch),
+            _ => {}
+        }
+    }
+    gtk::pango::parse_markup(&bare, '\0')
+        .map(|(_, text, _)| text.to_string())
+        .unwrap_or(bare)
+}
+
 /// A message's Markdown reduced to its text: rendered to Pango markup the way
 /// the feed does, then stripped of the markup.
 fn plain_text(message: &str) -> String {
     crate::markdown::parse(message)
         .into_iter()
         .map(|block| match block {
-            crate::markdown::Block::Text(markup) => {
-                // Every `<` left in the markup opens a tag (text is escaped),
-                // and `<a>` is GtkLabel's, which Pango's parser refuses — so
-                // the tags go by hand and Pango only unescapes what is left.
-                let mut bare = String::with_capacity(markup.len());
-                let mut in_tag = false;
-                for ch in markup.chars() {
-                    match ch {
-                        '<' => in_tag = true,
-                        '>' if in_tag => in_tag = false,
-                        _ if !in_tag => bare.push(ch),
-                        _ => {}
-                    }
-                }
-                gtk::pango::parse_markup(&bare, '\0')
-                    .map(|(_, text, _)| text.to_string())
-                    .unwrap_or(bare)
-            }
+            crate::markdown::Block::Text(markup) => bare_text(&markup),
             crate::markdown::Block::Code { text, .. } => text,
+            // A banner has no grid: a row a line, cells apart.
+            crate::markdown::Block::Table { header, rows } => std::iter::once(header)
+                .chain(rows)
+                .map(|row| {
+                    row.iter()
+                        .map(|c| bare_text(c))
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
         })
         .collect::<Vec<_>>()
         .join("\n")

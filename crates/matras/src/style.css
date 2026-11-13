@@ -184,6 +184,12 @@ textview.message-input text {
   font-weight: bold;
 }
 
+/* The faces overlap; a ring of the sidebar's colour parts each from the
+   one under it. */
+.call-faces avatar {
+  box-shadow: 0 0 0 2px var(--sidebar-bg-color);
+}
+
 /* The channel topic line under the channel name. */
 .channel-header-subtitle {
   font-size: 0.85rem;
@@ -682,4 +688,29 @@ banner.call-banner > revealer > widget > button:hover {
   margin: 0 6px 2px 0;
   font-size: 0.8em;
   letter-spacing: -0.25em;
+}
+
+/* Markdown tables: ruled cells, a shaded header, banded rows. */
+.md-table-frame {
+  margin: 4px 0;
+}
+
+.md-table {
+  border: 1px solid alpha(currentColor, 0.15);
+  border-radius: 6px;
+}
+
+.md-cell {
+  padding: 6px 12px;
+  border-right: 1px solid alpha(currentColor, 0.12);
+  border-bottom: 1px solid alpha(currentColor, 0.12);
+}
+
+.md-head {
+  font-weight: bold;
+  background-color: alpha(currentColor, 0.06);
+}
+
+.md-band {
+  background-color: alpha(currentColor, 0.04);
 }

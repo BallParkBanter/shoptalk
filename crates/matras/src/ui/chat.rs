@@ -28,6 +28,73 @@ pub(super) fn scroll_trace_enabled() -> bool {
     })
 }
 
+/// "12 members, 3 online", or just the members while presence is unknown.
+fn people_line(members: i64, online: Option<usize>) -> String {
+    let members = format!(
+        "{members} {}",
+        super::message::plural(members, "member", "members")
+    );
+    match online {
+        Some(online) => format!("{members}, {online} online"),
+        None => members,
+    }
+}
+
+/// A DM partner's presence as the header says it: online, or when they were
+/// last here — the way a messenger's chat header does.
+fn presence_line(
+    presence: mattermost_api::models::Presence,
+    last_seen: Option<mattermost_api::models::Millis>,
+) -> String {
+    use mattermost_api::models::Presence;
+    match presence {
+        Presence::Online => "online".to_string(),
+        Presence::Dnd => "do not disturb".to_string(),
+        _ => match last_seen {
+            Some(at) => last_seen_phrase(at, glib::real_time() / 1000),
+            None if presence == Presence::Away => "away".to_string(),
+            None => "offline".to_string(),
+        },
+    }
+}
+
+/// "last seen 5 min ago", "… at 12:42", "… yesterday at 12:42", "… 26 Aug".
+fn last_seen_phrase(
+    at: mattermost_api::models::Millis,
+    now: mattermost_api::models::Millis,
+) -> String {
+    let minutes = (now - at).max(0) / 60_000;
+    if minutes < 1 {
+        return "last seen just now".to_string();
+    }
+    if minutes < 60 {
+        return format!("last seen {minutes} min ago");
+    }
+    let (Ok(then), Ok(today)) = (
+        glib::DateTime::from_unix_local(at / 1000),
+        glib::DateTime::from_unix_local(now / 1000),
+    ) else {
+        return String::new();
+    };
+    let time = then
+        .format("%H:%M")
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    let day = |d: &glib::DateTime| (d.year(), d.day_of_year());
+    let yesterday = today.add_days(-1).ok();
+    if day(&then) == day(&today) {
+        format!("last seen at {time}")
+    } else if yesterday.as_ref().is_some_and(|y| day(y) == day(&then)) {
+        format!("last seen yesterday at {time}")
+    } else {
+        let date = then
+            .format("%e %b")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        format!("last seen {date}")
+    }
+}
+
 pub(super) fn composer_content_height(lines: i32) -> i32 {
     (COMPOSER_MIN_CONTENT_HEIGHT + lines.saturating_sub(1) * 20)
         .clamp(COMPOSER_MIN_CONTENT_HEIGHT, COMPOSER_MAX_CONTENT_HEIGHT)
@@ -49,6 +116,9 @@ pub struct ChatCallbacks {
     pub on_agent: Box<dyn Fn()>,
     pub on_call: Box<dyn Fn()>,
     pub on_inbox: Box<dyn Fn()>,
+    /// The header's name was clicked: the person in a DM, the members of a
+    /// channel. The anchor is the header.
+    pub on_header: Box<dyn Fn(gtk::Widget)>,
 }
 
 /// Post id paired with the widget drawing it, weakly held.
@@ -58,6 +128,12 @@ pub struct ChatView {
     pub widget: adw::ToolbarView,
     title: gtk::Label,
     subtitle: gtk::Label,
+    /// What the subtitle is made of: the channel's topic, a DM partner's
+    /// presence, and (channel id, members, online) once counted.
+    topic: RefCell<String>,
+    presence_line: RefCell<Option<String>>,
+    people: RefCell<Option<(String, i64, Option<usize>)>>,
+    header_channel: RefCell<String>,
     messages: gtk::gio::ListStore,
     message_list: gtk::ListView,
     /// Realised message widgets, weakly held so GtkListView remains free to
@@ -305,6 +381,7 @@ impl ChatView {
             on_agent,
             on_call,
             on_inbox,
+            on_header,
         } = callbacks;
         let title = gtk::Label::builder()
             .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -323,6 +400,15 @@ impl ChatView {
             .build();
         title_box.append(&title);
         title_box.append(&subtitle);
+        // The header is the way to whoever this conversation is with.
+        let header_click = gtk::GestureClick::new();
+        header_click.connect_released(move |gesture, _, _, _| {
+            if let Some(widget) = gesture.widget() {
+                on_header(widget);
+            }
+        });
+        title_box.add_controller(header_click);
+        title_box.set_cursor_from_name(Some("pointer"));
 
         let call_button = gtk::Button::builder()
             .icon_name("call-start-symbolic")
@@ -862,6 +948,10 @@ impl ChatView {
             widget,
             title,
             subtitle,
+            topic: RefCell::default(),
+            presence_line: RefCell::default(),
+            people: RefCell::default(),
+            header_channel: RefCell::default(),
             messages,
             message_list,
             visible_posts,
@@ -954,16 +1044,26 @@ impl ChatView {
     /// per bot to go and talk to it.
     /// How many people are in the channel, shown beside the topic. It answers
     /// "who can see this" without opening the member list.
-    pub fn set_member_count(&self, count: Option<i64>) {
-        let topic = self.subtitle.text().to_string();
-        let topic = topic.split(" · ").next().unwrap_or("").to_string();
-        let line = match count {
-            Some(n) if !topic.is_empty() => format!(
-                "{topic} · {n} {}",
-                super::message::plural(n, "member", "members")
-            ),
-            Some(n) => format!("{n} {}", super::message::plural(n, "member", "members")),
-            None => topic,
+    pub fn set_people(&self, channel_id: &str, members: i64, online: Option<usize>) {
+        *self.people.borrow_mut() = Some((channel_id.to_string(), members, online));
+        self.redraw_subtitle();
+    }
+
+    /// The line under the name: a person's presence in a DM, otherwise the
+    /// topic, and without a topic how many are here and how many online.
+    fn redraw_subtitle(&self) {
+        let channel = self.header_channel.borrow();
+        let people = self
+            .people
+            .borrow()
+            .as_ref()
+            .filter(|(id, _, _)| *id == *channel)
+            .map(|(_, n, online)| people_line(*n, *online));
+        let topic = self.topic.borrow();
+        let line = match (self.presence_line.borrow().clone(), people) {
+            (Some(presence), _) => presence,
+            (None, Some(people)) if topic.is_empty() => people,
+            _ => topic.clone(),
         };
         self.subtitle.set_visible(!line.is_empty());
         self.subtitle.set_text(&line);
@@ -1759,9 +1859,12 @@ impl ChatView {
         let title = st.channel_title(&channel);
         self.placeholder.set_label(&format!("Write to {title}"));
         self.title.set_text(&title);
-        let header_line = channel.header.lines().next().unwrap_or("").to_string();
-        self.subtitle.set_text(&header_line);
-        self.subtitle.set_visible(!header_line.is_empty());
+        *self.topic.borrow_mut() = channel.header.lines().next().unwrap_or("").to_string();
+        *self.presence_line.borrow_mut() = channel
+            .dm_teammate_id(&st.me.id)
+            .map(|mate| presence_line(st.presence(mate), st.last_seen.get(mate).copied()));
+        *self.header_channel.borrow_mut() = channel_id.clone();
+        self.redraw_subtitle();
 
         // Only when something is actually unread: the line is a landmark, not
         // a permanent divider, and it must not sit under every channel you
@@ -2646,6 +2749,7 @@ mod tests {
             on_agent: Box::new(|| {}),
             on_call: Box::new(|| {}),
             on_inbox: Box::new(|| {}),
+            on_header: Box::new(|_| {}),
         })
     }
 
@@ -2744,6 +2848,29 @@ mod tests {
         if !ran {
             eprintln!("no display: composer edit test skipped");
         }
+    }
+
+    #[test]
+    fn the_header_says_when_someone_was_last_here() {
+        let now = glib::DateTime::from_local(2026, 11, 13, 15, 0, 0.0)
+            .unwrap()
+            .to_unix()
+            * 1000;
+        let min = 60_000;
+        assert_eq!(last_seen_phrase(now - 20_000, now), "last seen just now");
+        assert_eq!(last_seen_phrase(now - 5 * min, now), "last seen 5 min ago");
+        assert_eq!(last_seen_phrase(now - 138 * min, now), "last seen at 12:42");
+        assert_eq!(
+            last_seen_phrase(now - (24 * 60 + 138) * min, now),
+            "last seen yesterday at 12:42"
+        );
+        assert!(last_seen_phrase(now - 9 * 24 * 60 * min, now).starts_with("last seen 4 "));
+        assert_eq!(
+            presence_line(mattermost_api::models::Presence::Online, Some(now)),
+            "online"
+        );
+        assert_eq!(people_line(140, Some(2)), "140 members, 2 online");
+        assert_eq!(people_line(1, None), "1 member");
     }
 
     #[test]

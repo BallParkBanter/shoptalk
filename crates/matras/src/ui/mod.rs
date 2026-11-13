@@ -92,6 +92,18 @@ const REACTION_NOTIFY_PREFIX: &str = "custom_ru.toxblh.reactions-notify_";
 /// the filter — it is a side effect (a missing avatar starts a download), so
 /// it must not run for the whole directory, and tests pass one that does
 /// nothing.
+/// Puts the people of the conversation first — the thread's when replying,
+/// the channel's otherwise, whoever spoke last at the top — as the web client
+/// orders its suggestions. Everyone else keeps their order below them.
+fn rank_by_context(items: &mut [autocomplete::Candidate], context: &[String]) {
+    items.sort_by_key(|c| {
+        c.user_id
+            .as_ref()
+            .and_then(|id| context.iter().position(|x| x == id))
+            .unwrap_or(usize::MAX)
+    });
+}
+
 fn local_mentions<'a>(
     users: impl Iterator<Item = &'a User>,
     lowered: &str,
@@ -369,6 +381,23 @@ mod mention_tests {
     }
 
     #[test]
+    fn the_conversation_s_people_are_suggested_first() {
+        use crate::ui::{autocomplete, rank_by_context};
+        let candidate = |id: &str| autocomplete::Candidate {
+            insert: format!("@{id}"),
+            primary: id.into(),
+            secondary: String::new(),
+            image: None,
+            user_id: Some(id.into()),
+        };
+        let mut items: Vec<_> = ["anna", "boris", "carl", "dina"].map(candidate).to_vec();
+        // Dina replied last in the thread, Carl before her.
+        rank_by_context(&mut items, &["dina".into(), "carl".into()]);
+        let order: Vec<_> = items.iter().map(|c| c.primary.as_str()).collect();
+        assert_eq!(order, ["dina", "carl", "anna", "boris"]);
+    }
+
+    #[test]
     fn finds_mentions_and_ignores_addresses() {
         assert_eq!(mentioned_names("hi @anna and @bob"), ["anna", "bob"]);
         // An email is not a mention, and neither is a trailing full stop.
@@ -613,6 +642,8 @@ enum Action {
     /// Drop an uploaded file before it is sent.
     DropAttachment(String),
     /// Files arrived by drag and drop.
+    /// The conversation's name in the header, clicked.
+    HeaderClicked(gtk::Widget),
     AttachFiles(Vec<std::path::PathBuf>),
     /// The same, into the thread's reply box.
     AttachToThread(Vec<std::path::PathBuf>),
@@ -1186,6 +1217,12 @@ fn build_session_ui(
             let tx = tx.clone();
             move || {
                 let _ = tx.send_blocking(Action::OpenInbox);
+            }
+        }),
+        on_header: Box::new({
+            let tx = tx.clone();
+            move |anchor| {
+                let _ = tx.send_blocking(Action::HeaderClicked(anchor));
             }
         }),
     }));
@@ -4115,6 +4152,43 @@ impl Ui {
     /// Emoji come from the built-in table, which is local and therefore
     /// instant. Mentions have to be asked for, because who is in a channel is
     /// not something the client holds in full.
+    /// Who has spoken where the mention is being typed, latest first: the
+    /// open thread for a reply, the channel's feed otherwise. Not us.
+    fn mention_context(&self) -> Vec<String> {
+        let st = self.state.borrow();
+        let thread = match self.right.mode() {
+            PanelMode::Thread(root) if self.completing_in_thread.get() => Some(root),
+            _ => None,
+        };
+        let posts: Vec<&Post> = match &thread {
+            Some(root) => st
+                .threads
+                .get(root)
+                .map(|f| f.posts.iter().collect())
+                .unwrap_or_default(),
+            None => st
+                .current_channel
+                .as_ref()
+                .and_then(|id| st.feeds.get(id))
+                .map(|f| f.posts.iter().collect())
+                .unwrap_or_default(),
+        };
+        let mut seen = Vec::new();
+        // A thread's root may not be among its replies; its author counts.
+        let root_author = thread.and_then(|r| st.find_post(&r).map(|p| p.user_id.clone()));
+        for id in posts
+            .iter()
+            .rev()
+            .map(|p| p.user_id.clone())
+            .chain(root_author)
+        {
+            if id != st.me.id && !id.is_empty() && !seen.contains(&id) {
+                seen.push(id);
+            }
+        }
+        seen
+    }
+
     fn complete(self: &Rc<Self>, query: Option<autocomplete::Query>) {
         use autocomplete::Query;
         let Some(query) = query else {
@@ -4189,9 +4263,13 @@ impl Ui {
                     // network. This is what keeps the list under a frame: a
                     // round trip is tens of milliseconds at best, and the
                     // names most likely to be wanted are already here.
-                    let local = local_mentions(st.users.values(), &lowered, &display, &|id| {
+                    let mut local = local_mentions(st.users.values(), &lowered, &display, &|id| {
                         self.avatars.texture(id)
                     });
+                    drop(st);
+                    let context = self.mention_context();
+                    rank_by_context(&mut local, &context);
+                    let st = self.state.borrow();
 
                     (
                         st.client.clone(),
@@ -4272,11 +4350,10 @@ impl Ui {
                 // People in the channel first; the server already
                 // separates them, and suggesting someone who is not
                 // here would post a mention that notifies nobody.
-                let items: Vec<autocomplete::Candidate> = found
+                let mut items: Vec<autocomplete::Candidate> = found
                     .users
                     .iter()
                     .chain(found.out_of_channel.iter())
-                    .take(COMPLETIONS)
                     .map(|user| autocomplete::Candidate {
                         insert: format!("@{}", user.username),
                         // The name first: it is what somebody is
@@ -4288,6 +4365,9 @@ impl Ui {
                         user_id: Some(user.id.clone()),
                     })
                     .collect();
+                // Then the thread's or channel's own people above the rest.
+                rank_by_context(&mut items, &ui.mention_context());
+                items.truncate(COMPLETIONS);
                 if items.is_empty() {
                     return;
                 }
@@ -5972,6 +6052,20 @@ impl Ui {
             }
             Action::FollowThread(following) => self.follow_thread(following),
             Action::PickAttachment => self.pick_attachment(),
+            Action::HeaderClicked(anchor) => {
+                // A DM is a person: their profile. A channel: who is in it.
+                let mate = {
+                    let st = self.state.borrow();
+                    st.current_channel
+                        .as_deref()
+                        .and_then(|id| st.channel(id))
+                        .and_then(|c| c.dm_teammate_id(&st.me.id).map(str::to_string))
+                };
+                match mate {
+                    Some(user_id) => self.show_profile(&user_id, &anchor),
+                    None => self.channel_members(),
+                }
+            }
             Action::AttachFiles(paths) => {
                 let Some(channel_id) = self.state.borrow().current_channel.clone() else {
                     return;
@@ -6276,10 +6370,31 @@ impl Ui {
             let id = channel_id.clone();
             let ui = self.clone();
             runtime::spawn(
-                async move { stats_client.channel_stats(&id).await },
+                async move {
+                    let stats = stats_client.channel_stats(&id).await?;
+                    // Who of them is online: the first page of members'
+                    // presence, as the web client counts it. Past that the
+                    // count would cost a request per 200 people.
+                    // ponytail: first 200 members only; page on if big channels need exact counts.
+                    let online = async {
+                        let members = stats_client.channel_members(&id, 0, 200).await.ok()?;
+                        let ids: Vec<String> = members.into_iter().map(|m| m.user_id).collect();
+                        stats_client.statuses_by_ids(&ids).await.ok()
+                    }
+                    .await;
+                    Ok::<_, mattermost_api::Error>((id, stats.member_count, online))
+                },
                 move |result| {
-                    if let Ok(stats) = result {
-                        ui.chat.set_member_count(Some(stats.member_count));
+                    if let Ok((id, members, statuses)) = result {
+                        let online = statuses.map(|statuses| {
+                            let online = statuses
+                                .iter()
+                                .filter(|s| s.presence() == Presence::Online)
+                                .count();
+                            ui.state.borrow_mut().apply_statuses(statuses);
+                            online
+                        });
+                        ui.chat.set_people(&id, members, online);
                     }
                 },
             );

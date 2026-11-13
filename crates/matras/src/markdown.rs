@@ -22,6 +22,11 @@ pub enum Block {
     Text(String),
     /// A fenced or indented code block, and its language when it named one.
     Code { language: String, text: String },
+    /// A table: each cell is Pango markup, the header row apart.
+    Table {
+        header: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
 }
 
 /// Splits a message into blocks, translating inline Markdown into Pango markup.
@@ -46,6 +51,10 @@ pub fn parse_with(message: &str, known: &dyn Fn(&str) -> Option<String>) -> Vec<
     // flattened onto the parent.
     let mut list_depth: usize = 0;
     let mut quote_depth: usize = 0;
+    // The table being read: its rows so far, and where in `text` the current
+    // cell started (cells are written into `text` like any prose, then cut).
+    let mut table: Option<Vec<Vec<String>>> = None;
+    let mut cell_start = 0;
 
     let flush = |text: &mut String, blocks: &mut Vec<Block>| {
         let trimmed = text.trim_matches('\n');
@@ -150,18 +159,33 @@ pub fn parse_with(message: &str, known: &dyn Fn(&str) -> Option<String>) -> Vec<
                 }
                 text.push('\n');
             }
-            // Tables have no Pango equivalent, so they are laid out as text:
-            // cells separated, rows on their own lines. Losing the grid is
-            // better than losing the content, which is what dropping the tags
-            // did — every cell ran together into one line.
-            Event::Start(Tag::TableCell) => {}
-            Event::End(TagEnd::TableCell) => text.push_str("  │  "),
-            Event::End(TagEnd::TableHead) | Event::End(TagEnd::TableRow) => {
-                // Trim the separator the last cell just added.
-                while text.ends_with([' ', '│']) {
-                    text.pop();
+            // A table is a block of its own, drawn as a grid.
+            Event::Start(Tag::Table(_)) => {
+                flush(&mut text, &mut blocks);
+                table = Some(Vec::new());
+            }
+            Event::Start(Tag::TableHead) | Event::Start(Tag::TableRow) => {
+                if let Some(rows) = table.as_mut() {
+                    rows.push(Vec::new());
                 }
-                text.push('\n');
+            }
+            Event::Start(Tag::TableCell) => cell_start = text.len(),
+            Event::End(TagEnd::TableCell) => {
+                let cell = text.split_off(cell_start.min(text.len()));
+                if let Some(row) = table.as_mut().and_then(|rows| rows.last_mut()) {
+                    row.push(cell.trim().to_string());
+                }
+            }
+            Event::End(TagEnd::Table) => {
+                if let Some(mut rows) = table.take() {
+                    let header = if rows.is_empty() {
+                        Vec::new()
+                    } else {
+                        rows.remove(0)
+                    };
+                    blocks.push(Block::Table { header, rows });
+                }
+                text.clear();
             }
             Event::SoftBreak | Event::HardBreak => text.push('\n'),
             Event::Rule => text.push_str("\n──────\n"),
@@ -452,10 +476,22 @@ mod tests {
     }
 
     #[test]
-    fn a_table_keeps_its_cells_on_their_rows() {
-        let rendered = text_of("| a | b |\n| - | - |\n| 1 | 2 |");
-        assert!(rendered.contains("a  │  b"), "got {rendered:?}");
-        assert!(rendered.contains("1  │  2"), "got {rendered:?}");
+    fn a_table_is_a_grid_of_its_cells() {
+        let blocks =
+            parse("before\n\n| a | **b** |\n| - | - |\n| 1 | [2](https://x.org) |\n\nafter");
+        assert!(matches!(&blocks[0], Block::Text(t) if t == "before"));
+        let Block::Table { header, rows } = &blocks[1] else {
+            panic!("no table in {blocks:?}");
+        };
+        assert_eq!(header, &["a", "<b>b</b>"]);
+        assert_eq!(
+            rows,
+            &[vec![
+                "1".to_string(),
+                "<a href=\"https://x.org\">2</a>".to_string()
+            ]]
+        );
+        assert!(matches!(&blocks[2], Block::Text(t) if t == "after"));
     }
 
     #[test]

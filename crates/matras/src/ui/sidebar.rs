@@ -964,6 +964,7 @@ fn channel_name_expands() -> bool {
 fn call_badge(people: &[String], avatars: &Avatars, state: &crate::state::AppState) -> gtk::Widget {
     /// Beyond this the faces are unreadable at 16px and the count carries it.
     const FACES: usize = 3;
+    const FACE: i32 = 20;
 
     let badge = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -976,15 +977,28 @@ fn call_badge(people: &[String], avatars: &Avatars, state: &crate::state::AppSta
     headset.set_pixel_size(12);
     badge.append(&headset);
 
-    for user_id in people.iter().take(FACES) {
+    // Faces overlap by a third, each over the one before, parted by a ring
+    // of the sidebar's colour — the stack the web client draws.
+    let faces = gtk::Box::builder()
+        .valign(gtk::Align::Center)
+        .margin_start(2)
+        .build();
+    faces.add_css_class("call-faces");
+    for (i, user_id) in people.iter().take(FACES).enumerate() {
         let name = state
             .users
             .get(user_id)
             .map(|u| u.display_name(state.teammate_name_display()))
             .unwrap_or_default();
-        let avatar = adw::Avatar::builder().size(16).build();
+        let avatar = adw::Avatar::builder().size(FACE).build();
+        if i > 0 {
+            avatar.set_margin_start(-FACE / 3);
+        }
         avatars.apply(&avatar, user_id, &name);
-        badge.append(&avatar);
+        faces.append(&avatar);
+    }
+    if faces.first_child().is_some() {
+        badge.append(&faces);
     }
 
     // The count is only news once it exceeds the faces already shown.

@@ -665,7 +665,11 @@ fn attach_post_context_menu(
 /// to every row's minimum width, preventing the conversation from fitting a
 /// PinePhone-sized window.
 fn body_with_hover_actions(body: &gtk::Widget, actions: &gtk::Widget) -> gtk::Widget {
-    let overlay = gtk::Overlay::new();
+    // Expanding outright: the row is measured for its height at its width,
+    // and only an expanding body is measured at all of it — otherwise at
+    // its natural width, where a table wraps tighter and the row came out
+    // hundreds of pixels too tall.
+    let overlay = gtk::Overlay::builder().hexpand(true).build();
     overlay.set_child(Some(body));
     actions.set_halign(gtk::Align::End);
     actions.set_valign(gtk::Align::Start);
@@ -1570,6 +1574,7 @@ fn render_block(
             });
             label.upcast()
         }
+        crate::markdown::Block::Table { header, rows } => table(&header, &rows, actions),
         crate::markdown::Block::Code { text, .. } => {
             label.set_text(&text);
             label.set_wrap(false);
@@ -1578,6 +1583,93 @@ fn render_block(
             code_scroller(&label).upcast()
         }
     }
+}
+
+/// A Markdown table as a grid with ruled cells, the header apart and the
+/// rows banded, as the web client draws one.
+///
+/// Each column is a fixed number of characters wide — its longest cell, up
+/// to a limit past which cells wrap. A cell whose height depends on how wide
+/// it is asked to be makes GtkGrid's sizes disagree with themselves, and the
+/// feed then gave the row the height of a letter-wide table. A table wider
+/// than the pane scrolls sideways rather than widening the conversation.
+fn table(header: &[String], rows: &[Vec<String>], actions: &MessageActions) -> gtk::Widget {
+    const MIN_CHARS: i32 = 4;
+    const MAX_CHARS: i32 = 28;
+    let all: Vec<&[String]> = std::iter::once(header)
+        .chain(rows.iter().map(Vec::as_slice))
+        .collect();
+    // What a cell shows, counted: tags out (`<a>` is GtkLabel's, which
+    // Pango's own parser refuses), entities as one character each.
+    let visible = |markup: &str| {
+        let mut count = 0;
+        let mut in_tag = false;
+        let mut in_entity = false;
+        for ch in markup.chars() {
+            match ch {
+                '<' => in_tag = true,
+                '>' if in_tag => in_tag = false,
+                _ if in_tag => {}
+                '&' => in_entity = true,
+                ';' if in_entity => {
+                    in_entity = false;
+                    count += 1;
+                }
+                _ if in_entity => {}
+                _ => count += 1,
+            }
+        }
+        count
+    };
+    let columns = all.iter().map(|r| r.len()).max().unwrap_or(0);
+    let widths: Vec<i32> = (0..columns)
+        .map(|c| {
+            all.iter()
+                .filter_map(|r| r.get(c))
+                .map(|m| visible(m))
+                .max()
+                .unwrap_or(0)
+                .clamp(MIN_CHARS, MAX_CHARS)
+        })
+        .collect();
+
+    let grid = gtk::Grid::builder().halign(gtk::Align::Start).build();
+    grid.add_css_class("md-table");
+    for (r, row) in all.iter().enumerate() {
+        for (c, width) in widths.iter().enumerate() {
+            let cell = gtk::Label::builder()
+                .xalign(0.0)
+                .yalign(0.5)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .width_chars(*width)
+                .max_width_chars(*width)
+                .selectable(message_text_is_selectable(cfg!(target_os = "android")))
+                .can_focus(false)
+                .build();
+            cell.set_markup(row.get(c).map(String::as_str).unwrap_or_default());
+            cell.add_css_class("md-cell");
+            if r == 0 {
+                cell.add_css_class("md-head");
+            } else if r % 2 == 0 {
+                cell.add_css_class("md-band");
+            }
+            cell.connect_activate_link({
+                let actions = actions.clone();
+                move |label, url| follow_link(label, url, &actions)
+            });
+            grid.attach(&cell, c as i32, r as i32, 1, 1);
+        }
+    }
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .propagate_natural_width(true)
+        .child(&grid)
+        .build();
+    scroller.add_css_class("md-table-frame");
+    scroller.upcast()
 }
 
 fn code_scroller(label: &gtk::Label) -> gtk::ScrolledWindow {
@@ -2684,6 +2776,42 @@ pub fn plural(n: i64, one: &'static str, many: &'static str) -> &'static str {
 #[cfg(test)]
 mod responsive_width_tests {
     use super::*;
+
+    #[test]
+    fn a_table_is_as_tall_as_its_rows_and_fits_a_phone() {
+        let ran = crate::gtk_test::run(|| {
+            let actions = MessageActions {
+                open_thread: Rc::new(|_| {}),
+                toggle_reaction: Rc::new(|_, _| {}),
+                show_profile: Rc::new(|_, _| {}),
+                post_action: Rc::new(|_, _| {}),
+                open_permalink: Rc::new(|_| {}),
+                show_profile_by_handle: Rc::new(|_, _| {}),
+            };
+            // The demo's table post, in a row as the feed builds it.
+            let state = crate::demo::state();
+            let post = state.borrow().find_post("p-table").cloned().unwrap();
+            let avatars =
+                Avatars::new(mattermost_api::Client::new("https://demo.invalid").unwrap());
+            let options = || RowOptions {
+                grouped: false,
+                show_thread_footer: true,
+            };
+            let row = build(&post, &state, &avatars, &actions, options());
+            let (min, _, _, _) = row.measure(gtk::Orientation::Horizontal, -1);
+            assert!(
+                min <= 300,
+                "a table must fit a phone, the row wants {min}px"
+            );
+            // The row is as tall as the table at the width it gets — it used
+            // to take the height of a letter-wide table, hundreds of px more.
+            let (wide, _, _, _) = row.measure(gtk::Orientation::Vertical, 930);
+            assert!(wide < 260, "the table row is {wide}px tall at 930px");
+        });
+        if !ran {
+            eprintln!("no display: table size test skipped");
+        }
+    }
 
     #[test]
     fn hidden_message_actions_do_not_set_the_message_row_minimum_width() {

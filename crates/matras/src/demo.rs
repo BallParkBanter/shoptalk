@@ -147,7 +147,12 @@ pub fn state() -> SharedState {
     };
 
     // --- a conversation --------------------------------------------------
-    st.current_channel = Some("c-dev".into());
+    // `MATRAS_DEMO_CHANNEL=<id>` opens another one (a DM, say).
+    st.current_channel =
+        Some(std::env::var("MATRAS_DEMO_CHANNEL").unwrap_or_else(|_| "c-dev".into()));
+    // Lena was last here 40 minutes ago, for the DM header.
+    st.last_seen
+        .insert("u-lena".into(), BASE + 2_000_000 - 40 * 60_000);
     st.feeds.insert("c-dev".into(), dev_channel_feed());
     st.feeds.insert(
         "c-general".into(),
@@ -374,6 +379,15 @@ fn dev_channel_feed() -> ChannelFeed {
         serde_json::Value::String("CI".into()),
     );
     posts.push(bot);
+
+    // A planning table, as people post them: header, links, code, long cells.
+    posts.push(post(
+        "p-table",
+        "c-dev",
+        "u-mikk",
+        "Release checklist:\n\n### P1 — must ship\n\n| Priority | Change | Basis | Ticket | Status |\n| --- | --- | --- | --- | --- |\n| P1 (1) | Composer shared by channel and thread | 23.10 review | [#2440](https://example.org/2440) | In progress, 60% |\n| P1 (2) | Ringtone in `matras-sounds` | 23.10 10:34 | [#2465](https://example.org/2465) | Done |\n| P1 (3) | Echo cancelling for laptop speakers in calls with many people | 26.10 06:03 | - | Needs a decision |",
+        BASE + 1_840_000,
+    ));
 
     // A long unbroken link with a site preview, as people paste them: at
     // phone width neither may widen the feed past the window.
