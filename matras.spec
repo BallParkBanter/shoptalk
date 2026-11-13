@@ -1,5 +1,5 @@
 Name: matras
-Version: 1.1.0
+Version: 1.2.0
 Release: alt1
 Summary: Native Mattermost client for GNOME
 License: GPL-3.0-only
@@ -51,6 +51,10 @@ install -Dpm644 data/icons/hicolor/scalable/apps/ru.toxblh.Matras.svg \
 %doc README.md LICENSE
 
 %changelog
+* Fri Nov 13 2026 Builder <hasherc-ci@altlinux.org> 1.2.0-alt1
+- 1.2.0: one composer for channel and thread (completion and files in
+  replies), read receipts, ringtones and echo cancelling in calls.
+
 * Fri Nov 13 2026 Builder <hasherc-ci@altlinux.org> 1.1.0-alt1
 - 1.1.0: gomon calls, Shiza-style composer with emoji picker,
   notifications with the sender's name and avatar.

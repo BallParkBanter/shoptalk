@@ -38,6 +38,20 @@
   </content_rating>
 
   <releases>
+    <release version="1.2.0" date="2026-11-13">
+      <description>
+        <ul>
+          <li>A thread reply is written like any message: @ and emoji completion, pasted and dropped files</li>
+          <li>Read receipts on your own messages, with who has and has not read them</li>
+          <li>Calls ring like the web client, with echo cancelling, a missed-call notification and the caller's avatar</li>
+          <li>Leaving a call you host asks whether to end it for everyone</li>
+          <li>The call header shows the meeting code (a click copies the link), the PIN and the recording mark</li>
+          <li>Shared screens recover from packet loss instead of smearing; calls reconnect faster after a network change</li>
+          <li>No more missing messages when an old post arrives out of order; the edit bar leaves with the channel</li>
+          <li>Optional start at login, in the background</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-11-13">
       <description>
         <ul>
