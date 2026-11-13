@@ -213,11 +213,9 @@ fn local_time(user: &User) -> Option<String> {
     if zone.is_empty() {
         return None;
     }
-    // `TimeZone::from_identifier`, which reports a bad identifier, sits behind
-    // glib's `v2_68` feature and the GTK build here does not enable it.
-    // `new` falls back to UTC for anything it cannot parse, which is a
-    // reasonable answer for a field the server may not have filled in.
-    let tz = glib::TimeZone::new(Some(zone));
+    // UTC for anything that is not a zone: a reasonable answer for a field
+    // the server may not have filled in.
+    let tz = glib::TimeZone::from_identifier(Some(zone)).unwrap_or_else(glib::TimeZone::utc);
     let now = glib::DateTime::now(&tz).ok()?;
     let time = now.format("%H:%M").ok()?;
     Some(time.to_string())

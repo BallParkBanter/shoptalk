@@ -111,6 +111,44 @@ impl ChannelFeed {
         }
     }
 
+    /// Takes a post that arrived on its own — a websocket event, a saved or
+    /// linked post, a refetch — rather than as part of a page.
+    ///
+    /// One already held is replaced. A new one goes in only where this block
+    /// is known to run: up to its newest post, or past it when the block
+    /// reaches the newest message. Anything else would sit across a gap of
+    /// posts never fetched, and paging back from it skips them all.
+    pub fn apply(&mut self, post: Post) {
+        let held = self.posts.iter().any(|p| {
+            p.id == post.id
+                || (!post.pending_post_id.is_empty()
+                    && (p.id == post.pending_post_id || p.pending_post_id == post.pending_post_id))
+        });
+        let (Some(first), Some(last)) = (self.posts.first(), self.posts.last()) else {
+            // Nothing held, so nothing to be contiguous with — except that a
+            // live feed of an empty channel has room for its first post.
+            if self.at_latest && self.at_oldest {
+                self.upsert(post);
+            }
+            return;
+        };
+        let inside = (self.at_oldest || post.create_at >= first.create_at)
+            && (self.at_latest || post.create_at <= last.create_at);
+        if held || inside {
+            self.upsert(post);
+        }
+    }
+
+    /// Whether two blocks overlap or meet, so that together they are still
+    /// one unbroken run.
+    pub fn touches(&self, other: &ChannelFeed) -> bool {
+        let span = |f: &ChannelFeed| Some((f.posts.first()?.create_at, f.posts.last()?.create_at));
+        match (span(self), span(other)) {
+            (Some((a0, a1)), Some((b0, b1))) => a0 <= b1 && b0 <= a1,
+            _ => false,
+        }
+    }
+
     /// Soft-deletes a post, matching the server's own semantics.
     pub fn remove(&mut self, post_id: &str) {
         self.posts.retain(|p| p.id != post_id);
@@ -189,6 +227,8 @@ pub struct AppState {
     /// Files uploaded and waiting to be attached to the next message: the
     /// server's file id and the name to show on the chip.
     pub pending_files: Vec<(String, String)>,
+    /// The same for the thread's reply box.
+    pub thread_files: Vec<(String, String)>,
     /// The last search's hits, newest first, and whether one is in flight.
     pub search_results: Vec<Post>,
     pub searching: bool,
@@ -250,9 +290,19 @@ pub struct CallPeer {
     pub name: String,
     /// The Mattermost user, when the snapshot has named one (for the avatar).
     pub user_id: Option<String>,
+    /// The picture the call itself names (LiveKit metadata `avatar_url`), as
+    /// an [`crate::avatars::Avatars`] key; gomon's ids are not Mattermost's.
+    pub avatar: Option<String>,
     pub muted: bool,
     pub camera: bool,
     pub screen: bool,
+}
+
+impl CallPeer {
+    /// What [`crate::avatars::Avatars::apply`] takes for this person.
+    pub fn picture(&self) -> Option<String> {
+        self.avatar.clone().or_else(|| self.user_id.clone())
+    }
 }
 
 impl ActiveCall {
@@ -285,6 +335,15 @@ impl ActiveCall {
 pub type SharedState = Rc<RefCell<AppState>>;
 
 impl AppState {
+    /// The files waiting in the channel's composer, or in the thread's.
+    pub fn files_for(&mut self, thread: bool) -> &mut Vec<(String, String)> {
+        if thread {
+            &mut self.thread_files
+        } else {
+            &mut self.pending_files
+        }
+    }
+
     pub fn new(client: Client, me: User, config: ClientConfig, crt_enabled: bool) -> Self {
         let mut users = HashMap::new();
         users.insert(me.id.clone(), me.clone());
@@ -322,6 +381,7 @@ impl AppState {
             team_unreads: HashMap::new(),
             bots: Vec::new(),
             pending_files: Vec::new(),
+            thread_files: Vec::new(),
             search_results: Vec::new(),
             searching: false,
             saved_posts: HashSet::new(),
@@ -505,7 +565,7 @@ impl AppState {
         }
 
         if let Some(feed) = self.feeds.get_mut(&post.channel_id) {
-            feed.upsert(post);
+            feed.apply(post);
         }
     }
 
@@ -805,6 +865,35 @@ mod tests {
         let ids: Vec<&str> = feed.posts.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["a", "b", "c"]);
         assert_eq!(feed.last_fetched_at, 300);
+    }
+
+    #[test]
+    fn a_stray_old_post_never_opens_a_gap_in_the_feed() {
+        // The newest page of a channel, as opened.
+        let mut feed = ChannelFeed {
+            posts: vec![post("p500", 500), post("p600", 600)],
+            at_latest: true,
+            ..Default::default()
+        };
+        // A saved post from months ago arrives on its own. Held, it would be
+        // the "oldest" the next page counts back from, and every post between
+        // it and this page would never be fetched.
+        feed.apply(post("saved", 100));
+        assert_eq!(feed.posts.first().unwrap().id, "p500");
+        // An edit of a post we hold, and a new post at the live end, still land.
+        let mut edited = post("p500", 500);
+        edited.message = "edited".into();
+        feed.apply(edited);
+        feed.apply(post("p700", 700));
+        let ids: Vec<&str> = feed.posts.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["p500", "p600", "p700"]);
+        assert_eq!(feed.posts[0].message, "edited");
+
+        // A block that stops short of the newest message does not take a new
+        // post past its end either: the ones in between are not here.
+        feed.at_latest = false;
+        feed.apply(post("p900", 900));
+        assert_eq!(feed.posts.last().unwrap().id, "p700");
     }
 
     #[test]

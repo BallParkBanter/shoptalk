@@ -49,6 +49,92 @@ impl Background {
     }
 }
 
+/// Whether Matras starts, windowless, when the person logs in. On by
+/// default: this is a work messenger, and missing a call because nobody
+/// opened it after a reboot is the failure that matters.
+pub fn autostart_enabled() -> bool {
+    read_value(&path(), "autostart")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true)
+}
+
+pub fn set_autostart(app: &adw::Application, on: bool) {
+    if let Err(error) = write_value(&path(), "autostart", on.into()) {
+        tracing::warn!(%error, "could not save the autostart setting");
+    }
+    register_autostart(app, on);
+}
+
+/// What the login session runs: connect, show nothing.
+const AUTOSTART_COMMAND: [&str; 2] = ["matras", "--background"];
+
+/// Tells the desktop to start us at login, or not. Run on every start, so a
+/// setting changed while the desktop was not listening still lands.
+///
+/// Inside a Flatpak the Background portal owns autostart, and asking it is
+/// also what lets the app run windowless without GNOME flagging it. Outside,
+/// it is an XDG autostart entry — written only for an installed binary, so a
+/// development build does not take over the login.
+pub fn register_autostart(app: &adw::Application, on: bool) {
+    if Path::new("/.flatpak-info").exists() {
+        let Some(bus) = app.dbus_connection() else {
+            return;
+        };
+        let options = glib::VariantDict::new(None);
+        options.insert("reason", "Получать сообщения и звонки, пока окно закрыто");
+        options.insert("autostart", on);
+        options.insert("commandline", AUTOSTART_COMMAND.to_vec());
+        options.insert("dbus-activatable", false);
+        bus.call(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Background",
+            "RequestBackground",
+            Some(&glib::Variant::tuple_from_iter([
+                "".to_variant(),
+                options.end(),
+            ])),
+            None,
+            gio::DBusCallFlags::NONE,
+            -1,
+            gio::Cancellable::NONE,
+            |result| {
+                if let Err(error) = result {
+                    tracing::warn!(%error, "the background portal refused");
+                }
+            },
+        );
+        return;
+    }
+    let installed = std::env::current_exe().is_ok_and(|exe| exe.starts_with("/usr"));
+    if !installed {
+        return;
+    }
+    let entry = glib::user_config_dir()
+        .join("autostart")
+        .join(format!("{}.desktop", crate::APP_ID));
+    let result = if on {
+        fs::create_dir_all(entry.parent().expect("has a parent")).and_then(|()| {
+            fs::write(
+                &entry,
+                format!(
+                    "[Desktop Entry]\nType=Application\nName=Matras\nIcon={}\nExec={}\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
+                    crate::APP_ID,
+                    AUTOSTART_COMMAND.join(" "),
+                ),
+            )
+        })
+    } else {
+        match fs::remove_file(&entry) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
+    };
+    if let Err(error) = result {
+        tracing::warn!(%error, "could not update the autostart entry");
+    }
+}
+
 /// Total on-disk HTTP/media cache allowance. Five GiB is large enough for
 /// image-heavy channels while still being an explicit, user-visible bound.
 pub fn cache_limit_bytes() -> u64 {

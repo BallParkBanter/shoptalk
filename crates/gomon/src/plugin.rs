@@ -212,8 +212,12 @@ pub enum PluginEvent {
         state: String,
     },
     /// The invitation was answered elsewhere, declined, or timed out: stop
-    /// ringing.
-    IncomingClosed { invitation_id: String },
+    /// ringing. `state` says which — `ACCEPTED`, `DECLINED`, `EXPIRED`,
+    /// `CANCELLED` (the caller gave up), `BUSY`, `FAILED`.
+    IncomingClosed {
+        invitation_id: String,
+        state: String,
+    },
     /// A channel's call changed state (to everyone in the channel).
     CallState {
         call_id: String,
@@ -251,6 +255,7 @@ pub fn parse_event(event: &Event) -> Option<PluginEvent> {
         },
         "incoming_closed" => PluginEvent::IncomingClosed {
             invitation_id: s(data, "invitation_id"),
+            state: s(data, "state"),
         },
         "call_state" => PluginEvent::CallState {
             call_id: s(data, "call_id"),
@@ -350,10 +355,11 @@ mod tests {
     fn closed_state_and_my_call_are_typed() {
         assert_eq!(
             ev(
-                r#"{"event":"custom_ru.corp.comms_incoming_closed","data":{"invitation_id":"inv1"},"broadcast":{},"seq":1}"#
+                r#"{"event":"custom_ru.corp.comms_incoming_closed","data":{"invitation_id":"inv1","state":"EXPIRED"},"broadcast":{},"seq":1}"#
             ),
             Some(PluginEvent::IncomingClosed {
-                invitation_id: "inv1".into()
+                invitation_id: "inv1".into(),
+                state: "EXPIRED".into()
             })
         );
         assert_eq!(

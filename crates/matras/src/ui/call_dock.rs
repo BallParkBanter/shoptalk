@@ -46,7 +46,6 @@ pub struct CallDock {
     on_host: Rc<dyn Fn(String, HostAction)>,
     caption: gtk::Label,
     mute_others: gtk::Button,
-    end_call: gtk::Button,
     avatar: adw::Avatar,
     title: gtk::Label,
     subtitle: gtk::Label,
@@ -209,18 +208,8 @@ impl CallDock {
             },
         );
         mute_others.set_visible(false);
-        let end_call = icon_button(
-            "window-close-symbolic",
-            "Завершить звонок для всех",
-            {
-                let on_host = on_host_all.clone();
-                move || on_host(HostAction::EndCall)
-            },
-        );
-        end_call.add_css_class("destructive-action");
-        end_call.set_visible(false);
+        // Ending for everyone is asked on hang-up, as in the web client.
         controls.append(&mute_others);
-        controls.append(&end_call);
 
         let leave = icon_button("call-stop-symbolic", "Выйти из звонка", on_leave);
         leave.add_css_class("destructive-action");
@@ -259,7 +248,6 @@ impl CallDock {
             roster_drawn: Cell::new(None),
             on_host: Rc::new(on_host),
             mute_others,
-            end_call,
             caption,
             avatar,
             title,
@@ -330,7 +318,7 @@ impl CallDock {
             Some(peer) => {
                 avatars.apply(
                     &self.avatar,
-                    peer.user_id.as_deref().unwrap_or_default(),
+                    peer.picture().as_deref().unwrap_or_default(),
                     &peer.name,
                 );
                 self.title.set_text(&format!("{} говорит", peer.name));
@@ -366,7 +354,6 @@ impl CallDock {
         self.refresh_roster(&st, avatars, call);
 
         self.mute_others.set_visible(call.can.mute_all);
-        self.end_call.set_visible(call.host);
 
         set_state(
             &self.mute,
@@ -446,7 +433,7 @@ impl CallDock {
             for peer in &call.people {
                 peer.connection_id.hash(&mut hash);
                 peer.name.hash(&mut hash);
-                peer.user_id.hash(&mut hash);
+                peer.picture().hash(&mut hash);
                 (peer.muted, peer.camera, peer.screen).hash(&mut hash);
             }
             call.hands.hash(&mut hash);
@@ -470,6 +457,7 @@ impl CallDock {
             connection_id: call.session.connection_id().to_string(),
             name: format!("{me} (вы)"),
             user_id: Some(st.me.id.clone()),
+            avatar: None,
             muted: call.muted,
             camera: call.camera.is_some(),
             screen: call.screen.is_some(),
@@ -478,7 +466,7 @@ impl CallDock {
             let avatar = adw::Avatar::builder().size(24).build();
             avatars.apply(
                 &avatar,
-                peer.user_id.as_deref().unwrap_or_default(),
+                peer.picture().as_deref().unwrap_or_default(),
                 &peer.name,
             );
 

@@ -765,13 +765,9 @@ impl Ui {
         self.stage.set_side_panel(Some(root.upcast_ref()));
 
         // --- header: chat, people (pack_end: the last added is leftmost)
-        // REC floats over the tiles' bottom-right corner rather than in the
-        // header, which has no room left at phone width.
+        // REC sits on the left of the header, by the meeting code.
         let rec = gtk::Label::builder()
-            .halign(gtk::Align::End)
-            .valign(gtk::Align::End)
-            .margin_end(16)
-            .margin_bottom(16)
+            .valign(gtk::Align::Center)
             .visible(false)
             .build();
         rec.add_css_class("gomon-rec");
@@ -788,7 +784,7 @@ impl Ui {
         // Hidden at phone width: the menu has it, the knock bar shows the lobby.
         self.stage.add_header_widget_wide(&people_button);
         self.stage.add_header_widget(&chat_button);
-        self.stage.add_overlay(&rec);
+        self.stage.add_header_start(&rec);
 
         // --- overlays: the knock bar and flying reactions
         let knock_label = gtk::Label::builder()
@@ -980,7 +976,7 @@ impl Ui {
             None => self.refresh_chat(),
         }
 
-        // `MATRAS_GOMON_PANEL=chat|people|invite|access|phone|rec|stage`
+        // `MATRAS_GOMON_PANEL=chat|people|invite|access|phone|rec|stage|end|hangup`
         // opens that once the call is up — for screenshots without a mouse.
         if let Ok(panel) = std::env::var("MATRAS_GOMON_PANEL") {
             if !ext.autopanel.replace(true) {
@@ -1010,6 +1006,7 @@ impl Ui {
                             }
                         }
                         "end" => ui.confirm_end_for_all(),
+                        "hangup" => ui.hang_up(),
                         "" | "stage" => {}
                         page => ui.open_panel(page),
                     }
@@ -2726,6 +2723,37 @@ impl Ui {
                 self.toasts.add_toast(toast);
             }
         }
+    }
+
+    /// The red hang-up button, as the web client has it: a host is asked
+    /// whether to leave or to end the call for everyone, anyone else simply
+    /// leaves.
+    pub(super) fn hang_up(self: &Rc<Self>) {
+        let host = self.state.borrow().call.as_ref().is_some_and(|c| c.host);
+        if !host {
+            self.leave_call();
+            return;
+        }
+        let dialog = adw::AlertDialog::builder()
+            .heading("Выйти из звонка?")
+            .body("Можно выйти самому, и звонок продолжится, или завершить его у всех участников.")
+            .close_response("cancel")
+            .default_response("leave")
+            .build();
+        dialog.add_responses(&[
+            ("cancel", "Отмена"),
+            ("end", "Завершить для всех"),
+            ("leave", "Выйти"),
+        ]);
+        dialog.set_response_appearance("end", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance("leave", adw::ResponseAppearance::Suggested);
+        let ui = self.clone();
+        dialog.connect_response(None, move |_, response| match response {
+            "leave" => ui.leave_call(),
+            "end" => ui.host_control(String::new(), HostAction::EndCall),
+            _ => {}
+        });
+        dialog.present(Some(&self.window));
     }
 
     /// «Завершить звонок для всех?» — then ends it.

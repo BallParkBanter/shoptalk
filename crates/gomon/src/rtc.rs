@@ -14,10 +14,12 @@
 //! Calls. `sdes:mid` lets the SFU demux before SSRCs are signalled.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use livekit_protocol::IceServer;
 use webrtc::api::interceptor_registry::register_default_interceptors;
 use webrtc::api::media_engine::MediaEngine;
+use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::interceptor::registry::Registry;
@@ -114,9 +116,19 @@ pub async fn peer_connection(ice_servers: &[IceServer]) -> Result<Arc<RTCPeerCon
 
     let mut m = media_engine()?;
     let registry = register_default_interceptors(Registry::new(), &mut m)?;
+    // A network change (Wi-Fi to cable, a VPN) kills the path at once, yet
+    // webrtc's defaults wait ~30 s before calling it Failed, and only Failed
+    // starts a rejoin. Browsers notice in a few seconds; so do we.
+    let mut settings = SettingEngine::default();
+    settings.set_ice_timeouts(
+        Some(Duration::from_secs(3)),
+        Some(Duration::from_secs(6)),
+        Some(Duration::from_secs(1)),
+    );
     let api = APIBuilder::new()
         .with_media_engine(m)
         .with_interceptor_registry(registry)
+        .with_setting_engine(settings)
         .build();
     let config = RTCConfiguration {
         ice_servers: ice_servers

@@ -19,6 +19,7 @@ mod browser;
 mod call_dock;
 
 mod chat;
+mod composer;
 mod dialogs;
 mod gomon_call;
 mod gomon_panels;
@@ -30,6 +31,7 @@ pub(crate) mod media;
 mod message;
 mod notify;
 mod profile;
+mod receipts;
 mod rhs;
 mod shortcuts;
 mod sidebar;
@@ -106,6 +108,11 @@ fn local_mentions<'a>(
 
     let mut found: Vec<(Rank, String, &User)> = Vec::new();
     for user in users {
+        // A user known only by id (a stub until its profile arrives) has no
+        // handle to insert: it would be a blank row that types a bare "@".
+        if user.username.is_empty() {
+            continue;
+        }
         let handle = user.username.to_lowercase();
         let nickname = user.nickname.to_lowercase();
         let first = user.first_name.to_lowercase();
@@ -319,6 +326,15 @@ mod mention_tests {
                 ..Default::default()
             },
         ];
+
+        // A bare "@" lists people, never a stub with no handle to insert.
+        let mut with_stub = users.to_vec();
+        with_stub.push(User {
+            id: "stub".into(),
+            ..Default::default()
+        });
+        let found = local_mentions(with_stub.iter(), "", "full_name", &|_| None);
+        assert!(found.iter().all(|c| c.insert != "@"));
 
         // Searching by surname, which is what people actually do.
         let found = local_mentions(users.iter(), "fomche", "full_name", &|_| None);
@@ -545,6 +561,8 @@ enum Action {
     Send(String),
     /// Join the current channel's call, or leave the one we are in.
     ToggleCall,
+    /// The hang-up button: leave the call we are in, wherever we are looking.
+    HangUp,
     /// Turn our own microphone on or off.
     ToggleMute,
     /// Start or stop sharing the screen.
@@ -596,14 +614,20 @@ enum Action {
     DropAttachment(String),
     /// Files arrived by drag and drop.
     AttachFiles(Vec<std::path::PathBuf>),
+    /// The same, into the thread's reply box.
+    AttachToThread(Vec<std::path::PathBuf>),
     /// The composer wants candidates for the token under the cursor.
     Complete(Option<autocomplete::Query>),
+    /// The same, asked by the thread's reply box.
+    CompleteInThread(Option<autocomplete::Query>),
     /// Send what is in the composer at a chosen time instead of now.
     ScheduleMessage,
     /// The thread panel's reply box changed.
     ThreadDraftChanged,
     /// The reader reached the top of the feed and wants what came before.
     LoadOlder,
+    /// The bottom of a feed that stops short of the newest post.
+    LoadNewer,
     /// Follow or unfollow the thread the panel is showing.
     FollowThread(bool),
 }
@@ -726,6 +750,8 @@ pub fn build_window(app: &adw::Application) {
                 }
             });
             toasts.set_child(Some(&view));
+            // Signing in cannot happen out of sight, even on a quiet start.
+            window.present();
         }
     };
 
@@ -762,6 +788,7 @@ pub fn build_window(app: &adw::Application) {
                     let toasts_ = toasts.clone();
                     let show_login = Rc::new(show_login);
                     let add = show_login.clone();
+                    window_.present();
                     account::choose_server(
                         &window_.clone(),
                         servers,
@@ -781,7 +808,9 @@ pub fn build_window(app: &adw::Application) {
         );
     }
 
-    window.present();
+    if !crate::take_start_hidden() {
+        window.present();
+    }
 }
 
 /// Tries a stored token before showing the sign-in form. `show_login` runs if
@@ -822,6 +851,7 @@ fn restore_session(
     )));
     let ui = build_session_ui(window, toasts, state);
     demo_notify(&ui);
+    debug_width(&ui.window);
     bootstrap(ui, Some(Box::new(show_login)));
 }
 
@@ -840,6 +870,7 @@ fn start_session(
     )));
     let ui = build_session_ui(window, toasts, state);
     demo_notify(&ui);
+    debug_width(&ui.window);
     // The account here was already proven live (a fresh login, or the
     // dev-shortcut password login), so there is no stale token to fall back
     // from — unlike `restore_session`'s untested one.
@@ -874,7 +905,26 @@ pub fn start_demo(window: &adw::ApplicationWindow, toasts: &adw::ToastOverlay) {
     } else if std::env::var_os("MATRAS_DEMO_OPEN_THREAD").is_some() {
         glib::timeout_add_local_once(std::time::Duration::from_millis(200), {
             let ui = ui.clone();
-            move || ui.open_thread("p-5".into())
+            move || {
+                ui.open_thread("p-5".into());
+                // `MATRAS_DEMO_REPLY=@` types into the reply box, as a person
+                // would, so its completion list can be seen.
+                // `MATRAS_DEMO_REPLY_FILE=name` shows a file waiting to go.
+                if let Ok(name) = std::env::var("MATRAS_DEMO_REPLY_FILE") {
+                    ui.state
+                        .borrow_mut()
+                        .thread_files
+                        .push(("demo-file".into(), name));
+                    ui.refresh_attachments();
+                }
+                if let Ok(text) = std::env::var("MATRAS_DEMO_REPLY") {
+                    let ui = ui.clone();
+                    glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(300),
+                        move || ui.right.type_reply(&text),
+                    );
+                }
+            }
         });
     } else if std::env::var_os("MATRAS_DEMO_OPEN_MENTION").is_some() {
         let mention = ui
@@ -908,7 +958,12 @@ pub fn start_demo(window: &adw::ApplicationWindow, toasts: &adw::ToastOverlay) {
         }
     }
     if std::env::var_os("MATRAS_DEMO_INCOMING").is_some() {
-        ui.show_incoming("inv-demo".into(), "c-dm-lena".into(), "Lena Petrova".into());
+        ui.show_incoming(
+            "inv-demo".into(),
+            "c-dm-lena".into(),
+            "Lena Petrova".into(),
+            Some("u-lena".into()),
+        );
     }
     if let Some(term) = std::env::var_os("MATRAS_DEMO_QUICK_SWITCH") {
         let switcher = ui.quick_switch();
@@ -954,13 +1009,76 @@ pub fn start_demo(window: &adw::ApplicationWindow, toasts: &adw::ToastOverlay) {
                 .set_composer_text("A draft that comes back after the edit");
             ui.post_action(post_id, PostAction::Edit);
         }
+        // `MATRAS_DEMO_EDIT=switch`: then go to another channel, as a click
+        // in the sidebar would.
+        if std::env::var("MATRAS_DEMO_EDIT").as_deref() == Ok("switch") {
+            let other = {
+                let st = ui.state.borrow();
+                st.channels
+                    .keys()
+                    .find(|id| Some(*id) != st.current_channel.as_ref())
+                    .cloned()
+            };
+            if let Some(other) = other {
+                ui.dispatch(Action::SelectChannel(other));
+            }
+        }
     }
     demo_notify(&ui);
+    debug_width(&ui.window);
     if std::env::var_os("MATRAS_DEMO_CALL").is_some() {
         ui.dock.show_demo_preview(true);
         ui.dock_visible.set(true);
         ui.host_toolbar().set_reveal_bottom_bars(true);
     }
+}
+
+/// `MATRAS_DEBUG_WIDTH=1`: every 2 s, names the widget that makes the window
+/// wider than it is — the deepest one whose minimum width does not fit —
+/// so a phone layout broken by some real post can be traced to that post.
+fn debug_width(window: &adw::ApplicationWindow) {
+    if std::env::var_os("MATRAS_DEBUG_WIDTH").is_none() {
+        return;
+    }
+    let window = window.downgrade();
+    glib::timeout_add_seconds_local(2, move || {
+        let Some(window) = window.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        let room = window.width();
+        let mut culprit: Option<(gtk::Widget, i32)> = None;
+        let mut stack = vec![window.clone().upcast::<gtk::Widget>()];
+        while let Some(w) = stack.pop() {
+            if !w.is_visible() || w.is::<gtk::Popover>() {
+                continue;
+            }
+            let (min, _, _, _) = w.measure(gtk::Orientation::Horizontal, -1);
+            if min <= room {
+                continue;
+            }
+            culprit = Some((w.clone(), min));
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                stack.push(c);
+            }
+        }
+        if let Some((w, min)) = culprit {
+            let text = w
+                .downcast_ref::<gtk::Label>()
+                .map(|l| l.text().chars().take(80).collect::<String>())
+                .unwrap_or_default();
+            tracing::warn!(
+                widget = %w.type_().name(),
+                classes = ?w.css_classes(),
+                min,
+                room,
+                %text,
+                "too wide for the window"
+            );
+        }
+        glib::ControlFlow::Continue
+    });
 }
 
 /// `MATRAS_DEMO_NOTIFY=1`: a banner from the first DM partner, as a message
@@ -1040,6 +1158,12 @@ fn build_session_ui(
                 let _ = tx.send_blocking(Action::LoadOlder);
             }
         }),
+        on_scrollforward: Box::new({
+            let tx = tx.clone();
+            move || {
+                let _ = tx.send_blocking(Action::LoadNewer);
+            }
+        }),
         on_schedule: Box::new({
             let tx = tx.clone();
             move || {
@@ -1110,6 +1234,18 @@ fn build_session_ui(
                 let _ = tx.send_blocking(Action::FollowThread(following));
             }
         },
+        {
+            let tx = tx.clone();
+            move |query| {
+                let _ = tx.send_blocking(Action::CompleteInThread(query));
+            }
+        },
+        {
+            let tx = tx.clone();
+            move |paths| {
+                let _ = tx.send_blocking(Action::AttachToThread(paths));
+            }
+        },
     );
 
     // The right panel overlays the conversation rather than adding a permanent
@@ -1165,7 +1301,7 @@ fn build_session_ui(
         {
             let tx = tx.clone();
             move || {
-                let _ = tx.send_blocking(Action::ToggleCall);
+                let _ = tx.send_blocking(Action::HangUp);
             }
         },
         {
@@ -1348,6 +1484,7 @@ fn build_session_ui(
         video_views: RefCell::new(HashMap::new()),
         local_views: RefCell::new(HashMap::new()),
         incoming: RefCell::new(None),
+        ringback: RefCell::new(None),
         stage: stage.clone(),
         gomon: Default::default(),
         split: split.clone(),
@@ -1365,11 +1502,12 @@ fn build_session_ui(
         typing_sent_recently: std::cell::Cell::new(false),
         completion_generation: std::cell::Cell::new(0),
         avatar_redraw_pending: RefCell::default(),
-        uploads_in_flight: std::cell::Cell::new(0),
-        send_after_upload: RefCell::default(),
+        uploads_in_flight: Default::default(),
+        send_after_upload: Default::default(),
         mention_query_pending: std::cell::Cell::new(false),
         mention_query: RefCell::new(None),
         last_completions: RefCell::new(Vec::new()),
+        completing_in_thread: std::cell::Cell::new(false),
         dock_in_chat: std::cell::Cell::new(false),
         dock_visible: std::cell::Cell::new(false),
         tx: tx.clone(),
@@ -1654,6 +1792,8 @@ struct Ui {
     local_views: RefCell<HashMap<&'static str, (video::Feed, Option<video::Pip>)>>,
     /// The incoming-call dialog on screen, with its invitation id.
     incoming: RefCell<Option<gomon_call::Incoming>>,
+    /// Plays while our direct call waits for the other side to pick up.
+    ringback: RefCell<Option<crate::sounds::Looping>>,
     /// The big call view.
     stage: Rc<gomon_stage::CallStage>,
     /// State of the call view's extensions (chat, people, recording…).
@@ -1681,10 +1821,10 @@ struct Ui {
     /// Keys of freshly landed pictures waiting for the one booked redraw.
     avatar_redraw_pending: RefCell<Vec<String>>,
     /// Attachments still on their way to the server.
-    uploads_in_flight: std::cell::Cell<usize>,
+    uploads_in_flight: [std::cell::Cell<usize>; 2],
     /// A message sent before its attachments finished uploading, held until
     /// they have.
-    send_after_upload: RefCell<Option<String>>,
+    send_after_upload: [RefCell<Option<String>>; 2],
     /// Set while a debounced `@mention` network lookup is scheduled; further
     /// keystrokes just overwrite `mention_query` instead of scheduling again.
     mention_query_pending: std::cell::Cell<bool>,
@@ -1694,6 +1834,8 @@ struct Ui {
     /// The candidates currently shown in the completion popover, kept around
     /// so a picture landing later can redraw them without asking again.
     last_completions: RefCell<Vec<autocomplete::Candidate>>,
+    /// Which composer the open completion list belongs to.
+    completing_in_thread: std::cell::Cell<bool>,
     dock_in_chat: std::cell::Cell<bool>,
     dock_visible: std::cell::Cell<bool>,
     tx: async_channel::Sender<Action>,
@@ -1790,7 +1932,11 @@ impl Ui {
     /// picture landing later can redraw the popover without re-querying it.
     fn set_completions(&self, items: Vec<autocomplete::Candidate>) {
         *self.last_completions.borrow_mut() = items.clone();
-        self.chat.set_completions(items);
+        if self.completing_in_thread.get() {
+            self.right.set_completions(items);
+        } else {
+            self.chat.set_completions(items);
+        }
     }
 
     /// A picture that finished downloading after the popover opened belongs
@@ -3870,8 +4016,22 @@ impl Ui {
                 }
             }
         });
+        let autostart = adw::SwitchRow::builder()
+            .title("Start at login")
+            .subtitle("Connect when you sign in to the computer, without opening the window")
+            .active(crate::background::autostart_enabled())
+            .build();
+        autostart.connect_active_notify({
+            let window = self.window.clone();
+            move |row| {
+                if let Some(app) = window.application().and_downcast::<adw::Application>() {
+                    crate::background::set_autostart(&app, row.is_active());
+                }
+            }
+        });
         let app_group = adw::PreferencesGroup::builder().title("Background").build();
         app_group.add(&background);
+        app_group.add(&autostart);
         page.add(&app_group);
 
         page.add(&storage::group(self.avatars.resources()));
@@ -4036,7 +4196,14 @@ impl Ui {
                     (
                         st.client.clone(),
                         st.current_team.clone().unwrap_or_default(),
-                        st.current_channel.clone().unwrap_or_default(),
+                        // A reply mentions people of the thread's channel.
+                        match self.right.mode() {
+                            PanelMode::Thread(root) if self.completing_in_thread.get() => st
+                                .find_post(&root)
+                                .map(|p| p.channel_id.clone())
+                                .unwrap_or_default(),
+                            _ => st.current_channel.clone().unwrap_or_default(),
+                        },
                         local,
                     )
                 };
@@ -4182,7 +4349,7 @@ impl Ui {
                 }
                 ui.chat.set_uploading(paths.len());
                 for path in paths {
-                    ui.upload(&channel_id, path);
+                    ui.upload(&channel_id, path, false);
                 }
             },
         );
@@ -4194,7 +4361,10 @@ impl Ui {
     const CHUNKED_ABOVE: u64 = 8 * 1024 * 1024;
     const CHUNK: usize = 4 * 1024 * 1024;
 
-    fn upload(self: &Rc<Self>, channel_id: &str, path: std::path::PathBuf) {
+    /// Uploads one file into the channel's composer, or the thread's.
+    fn upload(self: &Rc<Self>, channel_id: &str, path: std::path::PathBuf, thread: bool) {
+        let slot = usize::from(thread);
+        self.uploads_in_flight[slot].set(self.uploads_in_flight[slot].get() + 1);
         let client = self.state.borrow().client.clone();
         let channel_id = channel_id.to_string();
         let name = path
@@ -4253,29 +4423,42 @@ impl Ui {
                     Ok(response) => {
                         let mut st = ui.state.borrow_mut();
                         for info in response.file_infos {
-                            st.pending_files.push((info.id, info.name.clone()));
+                            st.files_for(thread).push((info.id, info.name.clone()));
                         }
                     }
                     Err(e) => ui.toast(&format!("Could not attach {label}: {e}")),
                 }
-                ui.uploads_in_flight
-                    .set(ui.uploads_in_flight.get().saturating_sub(1));
+                let left = ui.uploads_in_flight[slot].get().saturating_sub(1);
+                ui.uploads_in_flight[slot].set(left);
                 ui.refresh_attachments();
                 // Enter was pressed while this was still uploading: the
                 // message was held for it, and goes now that all are in.
-                if ui.uploads_in_flight.get() == 0 {
-                    if let Some(text) = ui.send_after_upload.take() {
-                        ui.send_message(text, None);
+                if left == 0 {
+                    if let Some(text) = ui.send_after_upload[slot].take() {
+                        let root = match (thread, ui.right.mode()) {
+                            (true, PanelMode::Thread(root)) => Some(root),
+                            (true, _) => return,
+                            (false, _) => None,
+                        };
+                        ui.send_message(text, root);
                     }
                 }
             },
         );
     }
 
+    /// Redraws the chips of both composers.
     fn refresh_attachments(self: &Rc<Self>) {
-        let files = self.state.borrow().pending_files.clone();
+        let (files, thread_files) = {
+            let st = self.state.borrow();
+            (st.pending_files.clone(), st.thread_files.clone())
+        };
         let ui = self.clone();
         self.chat.set_attachments(&files, move |file_id| {
+            ui.dispatch(Action::DropAttachment(file_id))
+        });
+        let ui = self.clone();
+        self.right.set_attachments(&thread_files, move |file_id| {
             ui.dispatch(Action::DropAttachment(file_id))
         });
     }
@@ -4911,17 +5094,27 @@ impl Ui {
                             st.users.insert(user.id.clone(), user);
                         }
                         st.apply_statuses(statuses);
-                        let feed = st.feeds.entry(channel_id).or_default();
-                        for post in ChannelFeed::from_list(&before).posts {
-                            feed.upsert(post);
-                        }
+                        // The page around the message is a block of its own.
+                        // It joins the one held only where the two touch;
+                        // otherwise it replaces it, since a feed is one
+                        // unbroken run and the posts between them are not
+                        // here. Scrolling down fetches them back.
+                        let mut window = ChannelFeed::from_list(&before);
+                        window.at_latest = after.is_recent();
                         for post in ChannelFeed::from_list(&after).posts {
-                            feed.upsert(post);
+                            window.upsert(post);
                         }
-                        feed.upsert(target);
-                        // The feed no longer runs to the newest post, so the
-                        // view must not claim it does.
-                        feed.at_latest = false;
+                        window.upsert(target);
+                        if let Some(held) = st.feeds.remove(&channel_id) {
+                            if window.touches(&held) {
+                                window.at_latest |= held.at_latest;
+                                window.at_oldest |= held.at_oldest;
+                                for post in held.posts {
+                                    window.upsert(post);
+                                }
+                            }
+                        }
+                        st.feeds.insert(channel_id, window);
                     }
                     ui.refresh_messages();
                     let ui = ui.clone();
@@ -4973,6 +5166,8 @@ impl Ui {
                         for post in newer.posts {
                             feed.upsert(post);
                         }
+                        // The server says when nothing is left after the page.
+                        feed.at_latest |= newer.at_latest;
                     }
                 }
                 ui.refresh_messages();
@@ -5534,7 +5729,21 @@ impl Ui {
             .as_ref()
             .and_then(|id| st.active_calls.get(id))
             .map(Vec::len);
+        // ponytail: rings until someone joins or we hang up; a decline the
+        // server reports would be the place to stop it early.
+        let waiting = st.call.as_ref().is_some_and(|c| {
+            c.people.is_empty()
+                && !c.reconnecting
+                && st
+                    .channel(&c.channel_id)
+                    .is_some_and(|ch| ch.r#type == ChannelType::Direct)
+        });
         drop(st);
+        if waiting != self.ringback.borrow().is_some() {
+            *self.ringback.borrow_mut() = waiting
+                .then(|| crate::sounds::RINGBACK.play_looping())
+                .flatten();
+        }
 
         self.chat.set_calls_available(available, reason);
         self.chat.set_call_in_progress(in_progress);
@@ -5709,6 +5918,7 @@ impl Ui {
                 self.save_draft();
             }
             Action::ToggleCall => self.toggle_call(),
+            Action::HangUp => self.hang_up(),
             Action::ToggleMute => self.toggle_mute(),
             Action::ToggleScreen => self.toggle_screen(),
             Action::ToggleCamera => self.toggle_camera(),
@@ -5738,10 +5948,28 @@ impl Ui {
             Action::OpenDirectMessage(user_id) => self.open_direct_message(user_id),
             Action::Post(post_id, what) => self.post_action(post_id, what),
             Action::Search(terms) => self.search(terms),
-            Action::Complete(query) => self.complete(query),
+            Action::Complete(query) => {
+                self.completing_in_thread.set(false);
+                self.complete(query);
+            }
+            Action::CompleteInThread(query) => {
+                self.completing_in_thread.set(true);
+                self.complete(query);
+            }
             Action::ScheduleMessage => self.schedule_message(),
             Action::ThreadDraftChanged => self.schedule_thread_draft_save(),
             Action::LoadOlder => self.load_older(),
+            Action::LoadNewer => {
+                let behind = {
+                    let st = self.state.borrow();
+                    st.current_channel
+                        .clone()
+                        .filter(|id| st.feeds.get(id).is_some_and(|f| !f.at_latest))
+                };
+                if let Some(channel_id) = behind {
+                    self.load_newer(channel_id);
+                }
+            }
             Action::FollowThread(following) => self.follow_thread(following),
             Action::PickAttachment => self.pick_attachment(),
             Action::AttachFiles(paths) => {
@@ -5749,10 +5977,27 @@ impl Ui {
                     return;
                 };
                 self.chat.set_uploading(paths.len());
-                self.uploads_in_flight
-                    .set(self.uploads_in_flight.get() + paths.len());
                 for path in paths {
-                    self.upload(&channel_id, path);
+                    self.upload(&channel_id, path, false);
+                }
+            }
+            Action::AttachToThread(paths) => {
+                let PanelMode::Thread(root) = self.right.mode() else {
+                    return;
+                };
+                // Into the root's channel: a reply goes there, whatever is on
+                // screen in the middle.
+                let Some(channel_id) = self
+                    .state
+                    .borrow()
+                    .find_post(&root)
+                    .map(|p| p.channel_id.clone())
+                else {
+                    return;
+                };
+                self.right.set_uploading(paths.len());
+                for path in paths {
+                    self.upload(&channel_id, path, true);
                 }
             }
             Action::SummariseUnreads => self.summarise_unreads(),
@@ -5763,10 +6008,10 @@ impl Ui {
             Action::HostControl(session_id, what) => self.host_control(session_id, what),
             Action::CallReaction(name, _glyph) => self.call_react(name),
             Action::DropAttachment(file_id) => {
-                self.state
-                    .borrow_mut()
-                    .pending_files
-                    .retain(|(id, _)| id != &file_id);
+                let mut st = self.state.borrow_mut();
+                st.pending_files.retain(|(id, _)| id != &file_id);
+                st.thread_files.retain(|(id, _)| id != &file_id);
+                drop(st);
                 self.refresh_attachments();
             }
             Action::ComposerChanged(has_text) => {
@@ -5887,6 +6132,10 @@ impl Ui {
     }
 
     fn select_channel_inner(self: &Rc<Self>, channel_id: String, from_post_jump: bool) {
+        // An event that named no channel must not become a request for "".
+        if channel_id.is_empty() {
+            return;
+        }
         self.split.set_show_content(true);
         let already_open = self.state.borrow().current_channel.as_deref() == Some(&channel_id);
         // Nothing is being left when the same channel is asked for a second
@@ -5898,6 +6147,12 @@ impl Ui {
             // Priority belongs to the message being written here, not to the
             // next one written anywhere.
             self.chat.reset_priority();
+            // An edit belongs to its channel's post. Ending it puts that
+            // channel's own draft back, which is what gets saved below —
+            // not the edited message's text.
+            if self.chat.editing().is_some() {
+                self.chat.end_edit();
+            }
         }
         // Flush the outgoing channel's draft *before* the composer is pointed
         // at a new one, or the text would be filed under the wrong channel.
@@ -6148,6 +6403,12 @@ impl Ui {
     fn open_thread(self: &Rc<Self>, root_id: String) {
         // Flush the previous thread's reply before the box is reused.
         self.save_thread_draft();
+        // Files waiting for another thread's reply belong to that reply (and
+        // maybe to another channel); they do not follow to this one.
+        if self.right.mode() != PanelMode::Thread(root_id.clone()) {
+            self.state.borrow_mut().thread_files.clear();
+            self.refresh_attachments();
+        }
         self.right.set_mode(PanelMode::Thread(root_id.clone()));
         self.refresh_panel_mode();
         self.overlay.set_show_sidebar(true);
@@ -6377,8 +6638,10 @@ impl Ui {
         // Sent while a file is still uploading — paste, Enter. The file is
         // part of the message, so the message waits for it rather than going
         // without it.
-        if root_id.is_none() && self.uploads_in_flight.get() > 0 {
-            self.send_after_upload.replace(Some(text));
+        let thread = root_id.is_some();
+        let slot = usize::from(thread);
+        if self.uploads_in_flight[slot].get() > 0 {
+            self.send_after_upload[slot].replace(Some(text));
             return;
         }
         let (client, channel_id, me, file_ids) = {
@@ -6394,7 +6657,7 @@ impl Ui {
             };
             let Some(id) = channel else { return };
             // Attachments leave the queue with the message they go out on.
-            let files: Vec<String> = st.pending_files.drain(..).map(|(id, _)| id).collect();
+            let files: Vec<String> = st.files_for(thread).drain(..).map(|(id, _)| id).collect();
             (st.client.clone(), id, st.me.id.clone(), files)
         };
         // An empty message with nothing attached is not a message.
@@ -7124,6 +7387,7 @@ fn bootstrap(ui: Rc<Ui>, on_auth_failure: Option<Box<dyn FnOnce()>>) {
             ui.state.borrow_mut().ws = Some(ws.clone());
 
             poll_presence(&ui);
+            poll_receipts(&ui);
 
             let subscription = ws.subscribe();
             runtime::spawn_stream(
@@ -7181,6 +7445,40 @@ fn bootstrap(ui: Rc<Ui>, on_auth_failure: Option<Box<dyn FnOnce()>>) {
             );
         },
     );
+}
+
+/// How often read receipts are re-asked for; the webapp's and mobile's.
+const RECEIPTS_POLL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Keeps the ticks on our own posts current, and tells the read-receipts
+/// plugin how far the open thread has been read. Only while the window is
+/// in front: a read nobody is looking at is not news, and a thread on a
+/// hidden window has not been read.
+fn poll_receipts(ui: &Rc<Ui>) {
+    let weak = Rc::downgrade(ui);
+    glib::timeout_add_local(RECEIPTS_POLL, move || {
+        let Some(ui) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if ui.window.is_active() {
+            let st = ui.state.borrow();
+            receipts::poll(&st.client, receipts::pending_scopes());
+            if let (true, PanelMode::Thread(root_id)) = (st.crt_enabled, ui.right.mode()) {
+                let newest_other = st.threads.get(&root_id).and_then(|thread| {
+                    thread
+                        .posts
+                        .iter()
+                        .filter(|p| p.user_id != st.me.id && p.is_reply() && !p.is_deleted())
+                        .map(|p| (p.channel_id.clone(), p.create_at))
+                        .max_by_key(|(_, at)| *at)
+                });
+                if let Some((channel_id, at)) = newest_other {
+                    receipts::report_seen(&st.client, &channel_id, &root_id, at);
+                }
+            }
+        }
+        glib::ControlFlow::Continue
+    });
 }
 
 /// How often presence is re-asked for; the webapp's `STATUS_INTERVAL`.
@@ -7275,6 +7573,13 @@ fn resync(ui: &Rc<Ui>) {
                 }
                 for m in members {
                     st.memberships.insert(m.channel_id.clone(), m);
+                }
+                // Whatever was posted elsewhere while the socket was gone is
+                // missing from every other feed; opening one has to refetch.
+                for (id, feed) in st.feeds.iter_mut() {
+                    if Some(id) != channel_id.as_ref() {
+                        feed.at_latest = false;
+                    }
                 }
                 if let (Some(id), Some(list)) = (channel_id.clone(), missed) {
                     let posts: Vec<Post> = list.chronological().into_iter().cloned().collect();

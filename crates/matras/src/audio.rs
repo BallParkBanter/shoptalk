@@ -50,7 +50,47 @@ const MAX_GAP: u16 = 100;
 const FORMATS: [SampleFormat; 3] = [SampleFormat::F32, SampleFormat::I16, SampleFormat::U16];
 
 /// Decoded audio waiting for the output callback, one queue per speaker.
-type Queues = Arc<Mutex<HashMap<String, VecDeque<f32>>>>;
+type Queues = Arc<Mutex<HashMap<String, Playout>>>;
+
+/// How much a speaker's queue holds before it starts playing, and again
+/// after it ran dry: 60 ms. Packets arrive in bursts; playing each sample the
+/// moment it lands turns every late burst into a click.
+const PREFILL: usize = SAMPLE_RATE as usize * 60 / 1000;
+
+/// One remote speaker's decoded audio and whether it is playing yet.
+#[derive(Default)]
+struct Playout {
+    samples: VecDeque<f32>,
+    playing: bool,
+}
+
+impl Playout {
+    /// The next sample for the speakers, or silence while (re)filling.
+    fn next(&mut self) -> f32 {
+        if !self.playing && self.samples.len() >= PREFILL {
+            self.playing = true;
+        }
+        if !self.playing {
+            return 0.0;
+        }
+        match self.samples.pop_front() {
+            Some(sample) => sample,
+            None => {
+                self.playing = false;
+                0.0
+            }
+        }
+    }
+}
+
+/// What went to the speakers, for the echo canceller to subtract from the
+/// microphone. Capped at a second: with the microphone stopped nothing reads
+/// it.
+type Far = Arc<Mutex<VecDeque<f32>>>;
+const MAX_FAR: usize = SAMPLE_RATE as usize;
+
+/// The echo canceller's frame: 10 ms.
+const AEC_FRAME: usize = SAMPLE_RATE as usize / 100;
 
 /// A running capture/playback pair. Drop it to stop both.
 pub struct AudioIo {
@@ -113,14 +153,20 @@ fn open(
     let (in_cfg, in_fmt) = config_at_48k(&mic, true)?;
     let (out_cfg, out_fmt) = config_at_48k(&speakers, false)?;
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let far: Far = Arc::default();
 
     let input = build_input(&mic, &in_cfg, in_fmt, tx)?;
-    let output = build_output(&speakers, &out_cfg, out_fmt, queues.clone())?;
+    let output = build_output(&speakers, &out_cfg, out_fmt, queues.clone(), far.clone())?;
     input.play().map_err(|e| e.to_string())?;
     output.play().map_err(|e| e.to_string())?;
 
     // Ends by itself when `input` goes: its sender is the stream's.
-    runtime::runtime().spawn(encode_loop(session.clone(), track.clone(), rx));
+    let (clean_tx, clean_rx) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::Builder::new()
+        .name("echo-canceller".into())
+        .spawn(move || cancel_echo(rx, far, clean_tx))
+        .map_err(|e| e.to_string())?;
+    runtime::runtime().spawn(encode_loop(session.clone(), track.clone(), clean_rx));
     Ok((input, output))
 }
 
@@ -196,14 +242,14 @@ impl AudioIo {
                 // so decoding and reordering both happen outside it.
                 let mut queues = queues.lock().unwrap();
                 let queue = queues.entry(session_id.clone()).or_default();
-                if queue.len() > MAX_QUEUE {
-                    queue.clear();
+                if queue.samples.len() > MAX_QUEUE {
+                    *queue = Playout::default();
                 }
-                queue.extend(&ready);
+                queue.samples.extend(&ready);
                 packets += 1;
                 // One line a second is enough to see whether audio is flowing.
                 if packets % 50 == 0 {
-                    tracing::debug!(%session_id, packets, queued = queue.len(), "receiving");
+                    tracing::debug!(%session_id, packets, queued = queue.samples.len(), "receiving");
                 }
             }
             queues.lock().unwrap().remove(&session_id);
@@ -361,11 +407,13 @@ fn build_output(
     cfg: &StreamConfig,
     fmt: SampleFormat,
     queues: Queues,
+    far: Far,
 ) -> Result<cpal::Stream, String> {
     fn make<T>(
         device: &Device,
         cfg: &StreamConfig,
         queues: Queues,
+        far: Far,
     ) -> Result<cpal::Stream, cpal::Error>
     where
         T: SizedSample + FromSample<f32>,
@@ -375,15 +423,19 @@ fn build_output(
             *cfg,
             move |data: &mut [T], _| {
                 let mut queues = queues.lock().unwrap();
+                let mut far = far.lock().unwrap();
                 for frame in data.chunks_mut(channels) {
                     let mixed: f32 = queues
                         .values_mut()
-                        .filter_map(|q| q.pop_front())
+                        .map(Playout::next)
                         .sum::<f32>()
                         .clamp(-1.0, 1.0);
+                    far.push_back(mixed);
                     let sample = T::from_sample(mixed);
                     frame.fill(sample);
                 }
+                let over = far.len().saturating_sub(MAX_FAR);
+                far.drain(..over);
             },
             |e| tracing::warn!(error = %e, "playback stream error"),
             None,
@@ -391,12 +443,69 @@ fn build_output(
     }
 
     match fmt {
-        SampleFormat::F32 => make::<f32>(device, cfg, queues),
-        SampleFormat::I16 => make::<i16>(device, cfg, queues),
-        SampleFormat::U16 => make::<u16>(device, cfg, queues),
+        SampleFormat::F32 => make::<f32>(device, cfg, queues, far),
+        SampleFormat::I16 => make::<i16>(device, cfg, queues, far),
+        SampleFormat::U16 => make::<u16>(device, cfg, queues, far),
         other => return Err(format!("unsupported playback format {other}")),
     }
     .map_err(|e| e.to_string())
+}
+
+/// Takes the speakers' own sound out of the microphone. The far end hearing
+/// itself is our speakers in our microphone; AEC3 subtracts what we played.
+/// Runs on a thread of its own (the pipeline is not `Send`) and ends when the
+/// microphone stream does. Without a canceller the microphone passes as is.
+fn cancel_echo(mut mic: UnboundedReceiver<Vec<f32>>, far: Far, out: UnboundedSender<Vec<f32>>) {
+    let format = aec3::nodes::audio::AudioFormat::ten_ms(SAMPLE_RATE, 1);
+    let mut echo = match aec3::pipelines::linear::builder(format, format).build() {
+        Ok(pipeline) => Some(pipeline),
+        Err(e) => {
+            tracing::warn!(error = %e, "no echo canceller; sending the raw microphone");
+            None
+        }
+    };
+    let mut raw: Vec<f32> = Vec::with_capacity(FRAME * 2);
+    let mut cleaned = vec![0f32; AEC_FRAME];
+    let mut frames = 0u64;
+    while let Some(chunk) = mic.blocking_recv() {
+        let Some(pipeline) = echo.as_mut() else {
+            if out.send(chunk).is_err() {
+                return;
+            }
+            continue;
+        };
+        raw.extend_from_slice(&chunk);
+        let mut ready = Vec::with_capacity(raw.len());
+        while raw.len() >= AEC_FRAME {
+            // What has been played since the last capture frame goes in
+            // first, so the canceller knows what to look for.
+            let played: Vec<f32> = {
+                let mut far = far.lock().unwrap();
+                let whole = far.len() - far.len() % AEC_FRAME;
+                far.drain(..whole).collect()
+            };
+            for frame in played.chunks(AEC_FRAME) {
+                let _ = pipeline.handle_render_frame(frame);
+            }
+            let frame: Vec<f32> = raw.drain(..AEC_FRAME).collect();
+            frames += 1;
+            if frames % 500 == 0 {
+                tracing::debug!(
+                    microphone = level_dbov(&frame),
+                    cleaned = level_dbov(&cleaned),
+                    "echo canceller"
+                );
+            }
+            match pipeline.process_capture_frame(&frame, &mut cleaned) {
+                Ok(true) => ready.extend_from_slice(&cleaned),
+                Ok(false) => {}
+                Err(_) => ready.extend_from_slice(&frame),
+            }
+        }
+        if !ready.is_empty() && out.send(ready).is_err() {
+            return;
+        }
+    }
 }
 
 /// Encodes captured audio into 20 ms Opus packets for as long as the channel
@@ -539,6 +648,114 @@ mod tests {
         let mut jitter = Jitter::default();
         push(&mut jitter, 0);
         assert_eq!(push(&mut jitter, 5_000), vec![Some(5_000)]);
+    }
+
+    #[test]
+    fn a_speaker_plays_only_once_it_has_a_cushion() {
+        let mut playout = Playout::default();
+        playout
+            .samples
+            .extend(std::iter::repeat_n(0.5, PREFILL - 1));
+        assert_eq!(playout.next(), 0.0, "still filling");
+        playout.samples.push_back(0.5);
+        assert_eq!(playout.next(), 0.5);
+        // Ran dry: silence until the cushion is back, not sample-by-sample.
+        playout.samples.clear();
+        assert_eq!(playout.next(), 0.0);
+        playout.samples.push_back(0.5);
+        assert_eq!(playout.next(), 0.0);
+    }
+
+    #[test]
+    fn a_voice_with_quiet_speakers_goes_through() {
+        let far: Far = Arc::default();
+        let (mic_tx, mic_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+        let worker = {
+            let far = far.clone();
+            std::thread::spawn(move || cancel_echo(mic_rx, far, out_tx))
+        };
+        // A voice-like 150 Hz harmonic series, syllables at 4 Hz, at a normal
+        // microphone level; nothing on the speakers.
+        let rate = SAMPLE_RATE as f32;
+        let voice: Vec<f32> = (0..SAMPLE_RATE as usize * 4)
+            .map(|n| {
+                let t = n as f32 / rate;
+                let syllable = (std::f32::consts::PI * 4.0 * t).sin().abs();
+                let tone: f32 = (1..6)
+                    .map(|h| (std::f32::consts::TAU * 150.0 * h as f32 * t).sin() / h as f32)
+                    .sum();
+                0.01 * syllable * tone
+            })
+            .collect();
+        for chunk in voice.chunks(AEC_FRAME) {
+            far.lock()
+                .unwrap()
+                .extend(std::iter::repeat_n(0.0, chunk.len()));
+            mic_tx.send(chunk.to_vec()).unwrap();
+        }
+        drop(mic_tx);
+        worker.join().unwrap();
+        let mut cleaned = Vec::new();
+        while let Ok(chunk) = out_rx.try_recv() {
+            cleaned.extend(chunk);
+        }
+        let tail = SAMPLE_RATE as usize * 2;
+        let energy = |s: &[f32]| s.iter().map(|x| x * x).sum::<f32>();
+        let energy_in = energy(&voice[tail..]);
+        let energy_out = energy(&cleaned[tail..]);
+        assert!(
+            energy_out > energy_in / 4.0,
+            "the voice went from {energy_in} to {energy_out}"
+        );
+    }
+
+    #[test]
+    fn the_speakers_are_taken_out_of_the_microphone() {
+        let far: Far = Arc::default();
+        let (mic_tx, mic_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+        let worker = {
+            let far = far.clone();
+            std::thread::spawn(move || cancel_echo(mic_rx, far, out_tx))
+        };
+        // Noise-like speech stand-in on the speakers, and the room bringing
+        // it back to the microphone 30 ms later at half the level.
+        let mut seed = 1u32;
+        let played: Vec<f32> = (0..SAMPLE_RATE as usize * 6)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / (1u32 << 24) as f32 * 0.6 - 0.3
+            })
+            .collect();
+        let delay = SAMPLE_RATE as usize * 30 / 1000;
+        let mut energy_in = 0f32;
+        for (i, chunk) in played.chunks(AEC_FRAME).enumerate() {
+            far.lock().unwrap().extend(chunk);
+            let start = i * AEC_FRAME;
+            let mic: Vec<f32> = (start..start + chunk.len())
+                .map(|n| n.checked_sub(delay).map_or(0.0, |m| played[m] * 0.5))
+                .collect();
+            if start > SAMPLE_RATE as usize * 4 {
+                energy_in += mic.iter().map(|x| x * x).sum::<f32>();
+            }
+            mic_tx.send(mic).unwrap();
+        }
+        drop(mic_tx);
+        worker.join().unwrap();
+        let mut cleaned = Vec::new();
+        while let Ok(chunk) = out_rx.try_recv() {
+            cleaned.extend(chunk);
+        }
+        // The last two seconds, once the canceller has converged.
+        let energy_out: f32 = cleaned[SAMPLE_RATE as usize * 4..]
+            .iter()
+            .map(|x| x * x)
+            .sum();
+        assert!(
+            energy_out < energy_in / 10.0,
+            "echo only went from {energy_in} to {energy_out}"
+        );
     }
 
     #[test]

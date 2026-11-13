@@ -20,6 +20,7 @@ mod markdown;
 mod resource_cache;
 mod runtime;
 mod session;
+mod sounds;
 mod state;
 mod store;
 mod ui;
@@ -61,6 +62,14 @@ thread_local! {
     /// outlive every window, so it cannot live in one; GTK is single-threaded,
     /// so a thread-local is the whole of the storage needed.
     static HOLD: RefCell<Option<Background>> = const { RefCell::new(None) };
+    /// `--background`: the first window is built but not shown — a start at
+    /// login that only connects. Read once.
+    static START_HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the window being built should stay hidden (a start at login).
+pub(crate) fn take_start_hidden() -> bool {
+    START_HIDDEN.take()
 }
 
 /// Builds the application and runs it to completion. This is the whole
@@ -126,6 +135,8 @@ pub fn run() -> gtk::glib::ExitCode {
         load_css();
         load_icons();
         add_actions(app);
+        #[cfg(not(target_os = "android"))]
+        background::register_autostart(app, background::autostart_enabled());
     });
     app.connect_activate(present_or_build);
 
@@ -139,8 +150,31 @@ pub fn run() -> gtk::glib::ExitCode {
         "Open a new window",
         None,
     );
+    // `matras --background`: what the autostart entry runs. Connects and
+    // keeps quiet; a later launch of the app shows the window.
+    app.add_main_option(
+        "background",
+        gtk::glib::Char::from(0u8),
+        gtk::glib::OptionFlags::NONE,
+        gtk::glib::OptionArg::None,
+        "Start without showing a window",
+        None,
+    );
     app.connect_handle_local_options(|app, options| {
         use std::ops::ControlFlow;
+        if options.contains("background") {
+            if let Err(e) = app.register(gio::Cancellable::NONE) {
+                tracing::error!("could not register the application: {e}");
+                return ControlFlow::Break(gtk::glib::ExitCode::FAILURE);
+            }
+            // Already running: there is nothing to start, and raising its
+            // window is not what a background start asked for.
+            if app.is_remote() {
+                return ControlFlow::Break(gtk::glib::ExitCode::SUCCESS);
+            }
+            START_HIDDEN.set(true);
+            return ControlFlow::Continue(());
+        }
         if !options.contains("new-window") {
             return ControlFlow::Continue(()); // The normal startup.
         }

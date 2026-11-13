@@ -14,10 +14,8 @@ use mattermost_api::models::{Millis, Post};
 
 use crate::avatars::Avatars;
 use crate::state::SharedState;
-use crate::ui::chat::{self, composer_content_height, post_revision, RenderContext};
+use crate::ui::chat::{self, post_revision, RenderContext};
 use crate::ui::message::{self, MessageActions, RowOptions};
-
-const THREAD_COMPOSER_SINGLE_LINE_HEIGHT: i32 = 28;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelMode {
@@ -76,6 +74,7 @@ pub struct RightPanel {
     /// does not drag them to the end of it.
     pinned_to_bottom: Rc<RefCell<bool>>,
     thread_entry: gtk::TextView,
+    field: super::composer::ComposerField,
     /// Watches the composer's height for [`chat::pad_under`].
     _bottom_size: gtk::WidgetPaintable,
     follow: gtk::ToggleButton,
@@ -101,6 +100,7 @@ pub struct RightPanel {
 }
 
 impl RightPanel {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         on_close: impl Fn() + 'static,
         on_reply: impl Fn(String) + 'static,
@@ -109,7 +109,10 @@ impl RightPanel {
         on_jump: impl Fn(String, String) + 'static,
         on_draft: impl Fn() + 'static,
         on_follow: impl Fn(bool) + 'static,
+        on_complete: impl Fn(Option<super::autocomplete::Query>) + 'static,
+        on_files: impl Fn(Vec<std::path::PathBuf>) + 'static,
     ) -> Rc<Self> {
+        let on_files: Rc<dyn Fn(Vec<std::path::PathBuf>)> = Rc::new(on_files);
         let title = gtk::Label::builder()
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
@@ -227,106 +230,56 @@ impl RightPanel {
                 });
         }
 
-        let thread_entry = gtk::TextView::builder()
-            .wrap_mode(gtk::WrapMode::WordChar)
-            .accepts_tab(false)
-            .hexpand(true)
-            .height_request(THREAD_COMPOSER_SINGLE_LINE_HEIGHT)
-            .top_margin(6)
-            .bottom_margin(6)
-            .left_margin(12)
-            .right_margin(12)
-            .build();
-        thread_entry.update_property(&[gtk::accessible::Property::Label("Reply")]);
-        thread_entry.add_css_class("message-input");
-        // Laid out as the channel's composer: a raised card for the text and
-        // a round send button apart from it, floating over the thread's end.
-        let (entry_frame, placeholder) = chat::build_composer_frame(&thread_entry);
-        entry_frame.add_css_class("composer-input");
-        placeholder.set_label("Reply…");
-        let field = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        field.append(&entry_frame);
-        field.append(&chat::composer_emoji_button(&thread_entry, &thread_context));
-        let input_card = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .hexpand(true)
-            .build();
-        input_card.add_css_class("card");
-        input_card.add_css_class("chat-container");
-        input_card.append(&field);
-
-        let send = gtk::Button::builder()
-            .icon_name(chat::COMPOSER_SEND_ICON)
-            .tooltip_text("Reply  (Enter)")
-            .valign(gtk::Align::End)
-            .build();
-        send.add_css_class("suggested-action");
-        send.add_css_class("circular");
-
-        let composer = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .build();
-        composer.add_css_class("composer-row");
-        composer.append(&input_card);
-        composer.append(&send);
-
-        let on_reply = Rc::new(on_reply);
-        let submit = {
-            let entry = thread_entry.clone();
-            let on_reply = on_reply.clone();
-            move || {
-                let buffer = entry.buffer();
-                let text = chat::composer_buffer_text(&buffer).trim().to_string();
-                if text.is_empty() {
-                    return;
-                }
-                buffer.set_text("");
-                on_reply(text);
-            }
-        };
-        send.connect_clicked({
-            let submit = submit.clone();
-            move |_| submit()
-        });
-        let keys = gtk::EventControllerKey::new();
-        keys.connect_key_pressed({
-            let submit = submit.clone();
-            move |_, key, _, modifier| {
-                let enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
-                if enter && !modifier.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
-                    submit();
-                    glib::Propagation::Stop
-                } else {
-                    glib::Propagation::Proceed
-                }
-            }
-        });
-        thread_entry.add_controller(keys);
-
-        let restoring = Rc::new(RefCell::new(false));
-        chat::picture_emoji_while_typing(&thread_entry, &thread_context);
-        thread_entry.buffer().connect_changed({
-            let restoring = restoring.clone();
-            let on_draft = Rc::new(on_draft);
-            let entry_frame = entry_frame.clone();
-            move |buffer| {
-                let lines = buffer.line_count();
-                entry_frame.set_height_request(composer_content_height(lines));
-                if !*restoring.borrow() {
-                    on_draft();
-                }
-            }
-        });
+        // The reply box is the channel's composer field, completion and all;
+        // only the channel's options and edit mode stay with the channel.
+        let on_draft = Rc::new(on_draft);
+        let field = super::composer::ComposerField::new(
+            "Reply",
+            "Reply  (Enter)",
+            &thread_context,
+            super::composer::ComposerHooks {
+                on_send: Box::new(on_reply),
+                on_complete: Box::new(on_complete),
+                on_files: Some(Box::new({
+                    let on_files = on_files.clone();
+                    move |paths| on_files(paths)
+                })),
+                on_up_when_empty: Box::new(|| false),
+                on_changed: Box::new(move |_| on_draft()),
+            },
+        );
+        field.hint.set_label("Reply…");
+        let thread_entry = field.entry.clone();
+        let composer = field.row.clone();
+        let restoring = field.restoring.clone();
 
         let bottom = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .valign(gtk::Align::End)
             .build();
         bottom.add_css_class("chat-input-backdrop");
+        bottom.append(&field.attachments);
         bottom.append(&composer);
         let thread_page = gtk::Overlay::new();
         thread_page.set_child(Some(&thread_scroller));
         thread_page.add_overlay(&bottom);
+        // Files dropped anywhere over the thread go with the reply.
+        let drop = gtk::DropTarget::new(
+            gtk::gdk::FileList::static_type(),
+            gtk::gdk::DragAction::COPY,
+        );
+        drop.connect_drop(move |_, value, _, _| {
+            let Ok(files) = value.get::<gtk::gdk::FileList>() else {
+                return false;
+            };
+            let paths: Vec<_> = files.files().iter().filter_map(|f| f.path()).collect();
+            if paths.is_empty() {
+                return false;
+            }
+            on_files(paths);
+            true
+        });
+        thread_page.add_controller(drop);
         let bottom_size =
             chat::pad_under(&bottom, &thread_list, &thread_scroller, &pinned_to_bottom);
 
@@ -385,6 +338,7 @@ impl RightPanel {
             showing_thread: RefCell::new(None),
             pinned_to_bottom,
             thread_entry,
+            field,
             _bottom_size: bottom_size,
             follow,
             updating_follow,
@@ -470,6 +424,30 @@ impl RightPanel {
         *self.updating_follow.borrow_mut() = true;
         self.follow.set_active(following);
         *self.updating_follow.borrow_mut() = false;
+    }
+
+    /// Answers a completion query the reply box asked.
+    pub fn set_completions(&self, items: Vec<super::autocomplete::Candidate>) {
+        self.field.complete.set_candidates(items);
+    }
+
+    /// Redraws the files waiting to go out with the reply.
+    pub fn set_attachments(
+        &self,
+        files: &[(String, String)],
+        on_remove: impl Fn(String) + 'static,
+    ) {
+        self.field.set_attachments(files, on_remove);
+    }
+
+    pub fn set_uploading(&self, count: usize) {
+        self.field.set_uploading(count);
+    }
+
+    /// Types into the reply box as the keyboard would (a demo hook).
+    pub fn type_reply(&self, text: &str) {
+        self.thread_entry.grab_focus();
+        self.thread_entry.buffer().insert_at_cursor(text);
     }
 
     /// What is in the thread's reply box.
@@ -1349,13 +1327,52 @@ mod panel_width_tests {
             1320,
             &PanelMode::Search("x".into())
         ));
-        assert_eq!(THREAD_COMPOSER_SINGLE_LINE_HEIGHT, 28);
+    }
+
+    #[test]
+    fn typing_a_mention_in_a_reply_asks_for_completions() {
+        use super::super::autocomplete::Query;
+        let ran = crate::gtk_test::run(|| {
+            let asked = Rc::new(RefCell::new(Vec::new()));
+            let panel = RightPanel::new(
+                || {},
+                |_| {},
+                |_| {},
+                |_, _| {},
+                |_, _| {},
+                || {},
+                |_| {},
+                {
+                    let asked = asked.clone();
+                    move |q| asked.borrow_mut().push(q)
+                },
+                |_| {},
+            );
+            panel.thread_entry.buffer().insert_at_cursor("@an");
+            assert_eq!(
+                asked.borrow().last(),
+                Some(&Some(Query::Mention("an".into())))
+            );
+        });
+        if !ran {
+            eprintln!("no display: reply completion test skipped");
+        }
     }
 
     #[test]
     fn thread_composer_floats_over_the_thread() {
         let ran = crate::gtk_test::run(|| {
-            let panel = RightPanel::new(|| {}, |_| {}, |_| {}, |_, _| {}, |_, _| {}, || {}, |_| {});
+            let panel = RightPanel::new(
+                || {},
+                |_| {},
+                |_| {},
+                |_, _| {},
+                |_, _| {},
+                || {},
+                |_| {},
+                |_| {},
+                |_| {},
+            );
             // The field's own overlay holds only its hint; the next one up
             // is the thread's.
             let overlay = panel

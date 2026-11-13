@@ -31,6 +31,8 @@ pub enum StageAction {
     React(String),
     Leave,
     EndForAll,
+    /// The meeting link went to the clipboard.
+    LinkCopied,
 }
 
 /// One tile: a camera (or its absence) or a screen share.
@@ -63,6 +65,8 @@ pub struct StageView {
     pub can_hand: bool,
     pub can_end: bool,
     pub reconnecting: bool,
+    /// The meeting's short code (`xxx-xx-xxx`) and its link.
+    pub link: Option<(String, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -78,6 +82,8 @@ pub struct CallStage {
     /// The side panel slot. Public so the window's breakpoint can collapse it.
     pub split: adw::OverlaySplitView,
     title: adw::WindowTitle,
+    link: gtk::Button,
+    link_url: Rc<RefCell<String>>,
     banner: adw::Banner,
     side_button: gtk::ToggleButton,
     header: adw::HeaderBar,
@@ -107,6 +113,13 @@ pub struct CallStage {
     frames: RefCell<Vec<(String, gtk::Box)>>,
     view: RefCell<StageView>,
     avatars: RefCell<Option<Avatars>>,
+}
+
+fn link_label(code: &str) -> gtk::Box {
+    let b = gtk::Box::builder().spacing(6).build();
+    b.append(&gtk::Image::from_icon_name("edit-copy-symbolic"));
+    b.append(&gtk::Label::new(Some(code)));
+    b
 }
 
 fn control(icon: &str, tooltip: &str) -> gtk::Button {
@@ -149,6 +162,21 @@ impl CallStage {
             .build();
         minimize.connect_clicked(act(StageAction::Minimize));
         header.pack_start(&minimize);
+        // The meeting code, as the web client's chip: a click copies the link.
+        let link = gtk::Button::builder()
+            .tooltip_text("Скопировать ссылку на встречу")
+            .visible(false)
+            .build();
+        link.add_css_class("flat");
+        let link_url: Rc<RefCell<String>> = Rc::default();
+        link.connect_clicked({
+            let (on_action, url) = (on_action.clone(), link_url.clone());
+            move |button| {
+                button.clipboard().set_text(&url.borrow());
+                on_action(StageAction::LinkCopied);
+            }
+        });
+        header.pack_start(&link);
 
         let menu = gtk::gio::Menu::new();
         let more = gtk::MenuButton::builder()
@@ -315,6 +343,8 @@ impl CallStage {
             widget,
             split,
             title,
+            link,
+            link_url,
             banner,
             side_button,
             header,
@@ -405,6 +435,11 @@ impl CallStage {
 
     /// An extra header button, next to the "more" menu.
     #[allow(dead_code)]
+    /// Packs on the left, after the minimize button and the meeting code.
+    pub fn add_header_start(&self, widget: &impl IsA<gtk::Widget>) {
+        self.header.pack_start(widget);
+    }
+
     pub fn add_header_widget(&self, widget: &impl IsA<gtk::Widget>) {
         self.header.pack_end(widget);
     }
@@ -467,6 +502,14 @@ impl CallStage {
     pub fn update(self: &Rc<Self>, view: StageView, avatars: &Avatars) {
         self.title.set_title(&view.title);
         self.title.set_subtitle(&view.subtitle);
+        match &view.link {
+            Some((code, url)) => {
+                self.link.set_child(Some(&link_label(code)));
+                self.link_url.replace(url.clone());
+                self.link.set_visible(true);
+            }
+            None => self.link.set_visible(false),
+        }
         self.banner.set_revealed(view.reconnecting);
         set_on(
             &self.mute,
@@ -629,12 +672,38 @@ impl CallStage {
     /// and state in the corners. Clicking pins it to the spotlight (again to
     /// unpin).
     fn tile(self: &Rc<Self>, t: &Tile, avatars: &Avatars, width: i32, height: i32) -> gtk::Widget {
+        // A growing tile with video takes the video's shape, so the speaking
+        // ring goes round the picture and not round black bars beside it.
+        let mut shape = None;
         let body: gtk::Widget = match &t.feed {
             Some(feed) => {
                 let picture = gtk::Picture::builder()
                     .content_fit(gtk::ContentFit::Contain)
                     .build();
+                if width < 0 {
+                    let aspect = gtk::AspectFrame::new(0.5, 0.5, 16.0 / 9.0, false);
+                    aspect.set_hexpand(true);
+                    aspect.set_vexpand(true);
+                    let follow = {
+                        let aspect = aspect.downgrade();
+                        move |picture: &gtk::Picture| {
+                            let ratio = picture
+                                .paintable()
+                                .map_or(0.0, |p| p.intrinsic_aspect_ratio());
+                            if let Some(aspect) = aspect.upgrade() {
+                                if ratio > 0.0 && (aspect.ratio() as f64 - ratio).abs() > 0.01 {
+                                    aspect.set_ratio(ratio as f32);
+                                }
+                            }
+                        }
+                    };
+                    picture.connect_paintable_notify(follow.clone());
+                    shape = Some((aspect, follow));
+                }
                 feed.attach(&picture);
+                if let Some((_, follow)) = &shape {
+                    follow(&picture);
+                }
                 crate::video::labelled(&picture, &t.name)
             }
             None => {
@@ -715,7 +784,13 @@ impl CallStage {
             }
         });
         frame.add_controller(click);
-        frame.upcast()
+        match shape {
+            Some((aspect, _)) => {
+                aspect.set_child(Some(&frame));
+                aspect.upcast()
+            }
+            None => frame.upcast(),
+        }
     }
 
     /// What a click on a tile does: pin it to the spotlight, or unpin it.
@@ -816,6 +891,45 @@ mod tests {
         });
         if !ran {
             eprintln!("no display: tile click test skipped");
+        }
+    }
+
+    #[test]
+    fn the_meeting_code_copies_the_link() {
+        let ran = crate::gtk_test::run(|| {
+            let copied = Rc::new(Cell::new(false));
+            let stage = CallStage::new({
+                let copied = copied.clone();
+                move |a| copied.set(a == StageAction::LinkCopied)
+            });
+            let client = mattermost_api::Client::new("https://demo.invalid").unwrap();
+            let avatars = Avatars::new(client);
+            stage.update(StageView::default(), &avatars);
+            assert!(!stage.link.get_visible(), "no code, no chip");
+
+            let url = "https://meet.example/m/abc-de-fgh";
+            let view = StageView {
+                link: Some(("abc-de-fgh".into(), url.into())),
+                ..Default::default()
+            };
+            stage.update(view, &avatars);
+            assert!(stage.link.get_visible());
+            stage.link.emit_clicked();
+            assert!(copied.get());
+            let clipboard = stage.link.clipboard();
+            let text = Rc::new(RefCell::new(None));
+            clipboard.read_text_async(gtk::gio::Cancellable::NONE, {
+                let text = text.clone();
+                move |r| *text.borrow_mut() = Some(r.ok().flatten().map(|s| s.to_string()))
+            });
+            let ctx = glib::MainContext::default();
+            while text.borrow().is_none() {
+                ctx.iteration(true);
+            }
+            assert_eq!(text.borrow().clone().flatten().as_deref(), Some(url));
+        });
+        if !ran {
+            eprintln!("no display: link chip test skipped");
         }
     }
 

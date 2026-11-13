@@ -33,6 +33,9 @@ pub(super) struct Incoming {
     invitation_id: String,
     channel_id: String,
     dialog: adw::AlertDialog,
+    inviter: String,
+    /// The ringtone, until the invitation is answered or gone.
+    _ring: Option<crate::sounds::Looping>,
 }
 
 thread_local! {
@@ -66,6 +69,15 @@ fn video_key(identity: &str, screen: bool) -> String {
 }
 
 /// Whether a participant is sending a source right now (published, unmuted).
+/// The picture LiveKit metadata names, as the web client reads it
+/// (`avatarOf`): a media-API path, made absolute.
+fn metadata_avatar(metadata: &str, origin: &str) -> Option<String> {
+    let meta: serde_json::Value = serde_json::from_str(metadata).ok()?;
+    let path = meta.get("avatar_url")?.as_str()?;
+    path.starts_with("/v1/avatars/")
+        .then(|| format!("{}{path}", origin.trim_end_matches('/')))
+}
+
 fn sending(info: &ParticipantInfo, source: TrackSource) -> bool {
     info.tracks.iter().any(|t| t.source() == source && !t.muted)
 }
@@ -85,7 +97,7 @@ impl Ui {
             (here, st.current_channel.clone())
         };
         if here {
-            self.leave_call();
+            self.hang_up();
             return;
         }
         let Some(channel_id) = current else { return };
@@ -719,12 +731,13 @@ impl Ui {
     pub(super) fn stage_action(self: &Rc<Self>, action: StageAction) {
         match action {
             StageAction::Minimize => self.set_stage_open(false),
+            StageAction::LinkCopied => self.toast("Ссылка на встречу скопирована"),
             StageAction::Mute => self.toggle_mute(),
             StageAction::Camera => self.toggle_camera(),
             StageAction::Screen => self.toggle_screen(),
             StageAction::Hand => self.toggle_hand(),
             StageAction::React(key) => self.call_react(key),
-            StageAction::Leave => self.leave_call(),
+            StageAction::Leave => self.hang_up(),
             StageAction::EndForAll => self.confirm_end_for_all(),
         }
     }
@@ -797,7 +810,7 @@ impl Ui {
                         .flatten(),
                     key: camera,
                     name: peer.name.clone(),
-                    user_id: peer.user_id.clone(),
+                    user_id: peer.picture(),
                     screen: false,
                     me: false,
                     muted: peer.muted,
@@ -809,7 +822,7 @@ impl Ui {
                     tiles.push(Tile {
                         key: screen,
                         name: format!("{} — экран", peer.name),
-                        user_id: peer.user_id.clone(),
+                        user_id: peer.picture(),
                         feed: Some(view.feed()),
                         screen: true,
                         me: false,
@@ -823,15 +836,21 @@ impl Ui {
                 .channel(&call.channel_id)
                 .map(|c| st.channel_title(c))
                 .unwrap_or_else(|| "Звонок".to_string());
+            let snapshot = call.session.snapshot();
+            let people = match call.people.len() + 1 {
+                1 => "Только вы".to_string(),
+                n => format!(
+                    "{n} {}",
+                    super::plural_ru(n, "участник", "участника", "участников")
+                ),
+            };
             StageView {
                 title: channel,
-                subtitle: match call.people.len() + 1 {
-                    1 => "Только вы".to_string(),
-                    n => format!(
-                        "{n} {}",
-                        super::plural_ru(n, "участник", "участника", "участников")
-                    ),
+                subtitle: match snapshot.as_ref().and_then(|c| c.pin.as_deref()) {
+                    Some(pin) => format!("{people} · PIN {pin}"),
+                    None => people,
                 },
+                link: snapshot.and_then(|c| Some((c.code?, c.meet_url?))),
                 tiles,
                 muted: call.muted,
                 camera: call.camera.is_some(),
@@ -871,7 +890,10 @@ impl Ui {
                 } else {
                     name
                 };
-                match video::show_remote(&self.videos, &title, track) {
+                let Some(session) = self.session() else {
+                    return;
+                };
+                match video::show_remote(&self.videos, &title, track, session) {
                     Ok(view) => {
                         self.video_views.borrow_mut().insert(key, view);
                     }
@@ -913,6 +935,9 @@ impl Ui {
                     let peer = call.peer_mut(&info.identity);
                     if !info.name.is_empty() {
                         peer.name = info.name.clone();
+                    }
+                    if let Some(url) = metadata_avatar(&info.metadata, from.api().origin()) {
+                        peer.avatar = Some(crate::avatars::peer_key(&url));
                     }
                     peer.muted = !sending(&info, TrackSource::Microphone);
                     peer.camera = sending(&info, TrackSource::Camera);
@@ -1200,13 +1225,29 @@ impl Ui {
                         },
                     );
                 }
-                self.state
-                    .borrow_mut()
-                    .call_ids
-                    .insert(channel_id.clone(), call_id);
-                self.show_incoming(invitation_id, channel_id, inviter_name);
+                // The plugin names the caller but not the channel, so the
+                // DM with them is found here — it is where answering lands,
+                // and whose face goes on the notification.
+                let (channel_id, inviter_id) = {
+                    let st = self.state.borrow();
+                    match inviter_dm(&st, &inviter_name) {
+                        Some((dm, user)) if channel_id.is_empty() => (dm, Some(user)),
+                        Some((_, user)) => (channel_id, Some(user)),
+                        None => (channel_id, None),
+                    }
+                };
+                if !channel_id.is_empty() {
+                    self.state
+                        .borrow_mut()
+                        .call_ids
+                        .insert(channel_id.clone(), call_id);
+                }
+                self.show_incoming(invitation_id, channel_id, inviter_name, inviter_id);
             }
-            PluginEvent::IncomingClosed { invitation_id } => self.close_incoming(&invitation_id),
+            PluginEvent::IncomingClosed {
+                invitation_id,
+                state,
+            } => self.close_incoming(&invitation_id, missed_state(&state)),
             PluginEvent::CallState {
                 call_id,
                 channel_id,
@@ -1240,6 +1281,7 @@ impl Ui {
         invitation_id: String,
         channel_id: String,
         inviter: String,
+        inviter_id: Option<String>,
     ) {
         // Bound first: closing a dialog can answer it, and the answer takes
         // `incoming` again.
@@ -1281,7 +1323,10 @@ impl Ui {
         if let Some(app) = self.window.application() {
             let notification = gtk::gio::Notification::new(&format!("{inviter} звонит"));
             notification.set_body(Some("Входящий звонок"));
+            // Urgent stays on screen until answered; the category is the
+            // standard one for a ringing call, as GNOME Calls and phosh use.
             notification.set_priority(gtk::gio::NotificationPriority::Urgent);
+            notification.set_category(Some("call.incoming"));
             notification.add_button_with_target_value(
                 "Принять",
                 "app.join-call",
@@ -1292,7 +1337,42 @@ impl Ui {
                 "app.dismiss-call",
                 Some(&invitation_id.to_variant()),
             );
-            app.send_notification(Some(&format!("call-{invitation_id}")), &notification);
+            let id = format!("call-{invitation_id}");
+            let face = inviter_id
+                .as_deref()
+                .and_then(|user| super::notify::avatar_icon(&self.avatars, user));
+            match (face, inviter_id) {
+                (Some(face), _) => notification.set_icon(&face),
+                // Not fetched yet; asking started the fetch. Sent again with
+                // the face once it is here, if it is still ringing.
+                (None, Some(user)) => {
+                    let ui = self.clone();
+                    let (app, notification, id, invitation) = (
+                        app.clone(),
+                        notification.clone(),
+                        id.clone(),
+                        invitation_id.clone(),
+                    );
+                    glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(1500),
+                        move || {
+                            let ringing = ui
+                                .incoming
+                                .borrow()
+                                .as_ref()
+                                .is_some_and(|i| i.invitation_id == invitation);
+                            if let Some(face) = super::notify::avatar_icon(&ui.avatars, &user) {
+                                if ringing {
+                                    notification.set_icon(&face);
+                                    app.send_notification(Some(&id), &notification);
+                                }
+                            }
+                        },
+                    );
+                }
+                (None, None) => {}
+            }
+            app.send_notification(Some(&id), &notification);
         }
 
         dialog.present(Some(&self.window));
@@ -1300,9 +1380,13 @@ impl Ui {
             invitation_id: invitation_id.clone(),
             channel_id,
             dialog,
+            inviter: inviter.clone(),
+            _ring: crate::sounds::RINGTONE.play_looping(),
         });
         let ui = self.clone();
-        glib::timeout_add_local_once(RING_TIMEOUT, move || ui.close_incoming(&invitation_id));
+        glib::timeout_add_local_once(RING_TIMEOUT, move || {
+            ui.close_incoming(&invitation_id, true)
+        });
     }
 
     /// Takes the dialog and the notification down; the invitation is over.
@@ -1321,8 +1405,29 @@ impl Ui {
         Some(incoming)
     }
 
-    pub(super) fn close_incoming(&self, invitation_id: &str) {
-        self.take_incoming(invitation_id);
+    /// Stops the ringing. When nobody picked up — it timed out or the
+    /// caller gave up — it is left behind as a missed call, the way GNOME
+    /// Calls does; answered or declined on another device, it just goes.
+    pub(super) fn close_incoming(&self, invitation_id: &str, missed: bool) {
+        let Some(incoming) = self.take_incoming(invitation_id) else {
+            return;
+        };
+        if !missed {
+            return;
+        }
+        let missed = incoming;
+        if let Some(app) = self.window.application() {
+            let notification = gtk::gio::Notification::new("Пропущенный звонок");
+            notification.set_body(Some(&missed.inviter));
+            notification.set_category(Some("call.unanswered"));
+            if !missed.channel_id.is_empty() {
+                notification.set_default_action_and_target_value(
+                    "app.open-channel",
+                    Some(&missed.channel_id.to_variant()),
+                );
+            }
+            app.send_notification(Some(&format!("missed-{invitation_id}")), &notification);
+        }
     }
 
     /// Accepts (`Some(camera)`) or declines (`None`) the invitation.
@@ -1369,5 +1474,63 @@ impl Ui {
                 }
             },
         );
+    }
+}
+
+/// The DM with whoever is calling, and their user id, found by the name the
+/// plugin gives (their display name, as the server shows it, or username).
+fn inviter_dm(st: &crate::state::AppState, name: &str) -> Option<(String, String)> {
+    st.channels.values().find_map(|channel| {
+        let user = st.users.get(channel.dm_teammate_id(&st.me.id)?)?;
+        let named = st.display_name(user) == name
+            || user.username == name
+            || format!("{} {}", user.first_name, user.last_name).trim() == name;
+        named.then(|| (channel.id.clone(), user.id.clone()))
+    })
+}
+
+/// Whether an invitation closed in this state went unanswered by anyone.
+fn missed_state(state: &str) -> bool {
+    matches!(state, "EXPIRED" | "CANCELLED")
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn a_participant_picture_comes_from_the_call_metadata() {
+        let origin = "https://gomon.example/";
+        assert_eq!(
+            metadata_avatar(r#"{"avatar_url":"/v1/avatars/u1/h2"}"#, origin).as_deref(),
+            Some("https://gomon.example/v1/avatars/u1/h2")
+        );
+        assert_eq!(metadata_avatar("", origin), None);
+        assert_eq!(
+            metadata_avatar(r#"{"avatar_url":"https://evil.example/x"}"#, origin),
+            None
+        );
+    }
+    use super::*;
+
+    #[test]
+    fn the_caller_is_found_by_the_name_the_plugin_sends() {
+        let state = crate::demo::state();
+        let st = state.borrow();
+        let lena = st.users.get("u-lena").unwrap();
+        let by_display = st.display_name(lena);
+        for name in [by_display.as_str(), "lena", "Lena Petrova"] {
+            assert_eq!(
+                inviter_dm(&st, name),
+                Some(("c-dm-lena".to_string(), "u-lena".to_string())),
+                "{name}"
+            );
+        }
+        assert_eq!(inviter_dm(&st, "Nobody Here"), None);
+    }
+
+    #[test]
+    fn only_an_unanswered_call_is_missed() {
+        assert!(missed_state("EXPIRED") && missed_state("CANCELLED"));
+        assert!(!missed_state("ACCEPTED") && !missed_state("DECLINED"));
     }
 }

@@ -165,6 +165,7 @@ pub fn build(
     // Read while the borrow is open; the row is built after it closes.
     let custom_status = st.users.get(&author_id).and_then(|u| u.custom_status());
     drop(st);
+    let receipt = super::receipts::tick(post, state);
 
     if post.is_system() {
         return system_row(post, state, actions);
@@ -572,6 +573,9 @@ pub fn build(
             body.upcast_ref(),
             action_bar.upcast_ref(),
         ));
+    }
+    if let Some(receipt) = receipt {
+        row.append(&receipt);
     }
 
     row.upcast()

@@ -197,8 +197,9 @@ pub fn show_remote(
     container: &gtk::Box,
     title: &str,
     track: Arc<TrackRemote>,
+    session: Arc<gomon::CallSession>,
 ) -> Result<RemoteView, String> {
-    let (pipeline, frames) = pipe::receive(track)?;
+    let (pipeline, frames) = pipe::receive(track, session)?;
     let feed = Feed::from_frames(frames);
     Ok(RemoteView {
         _pip: pip(container, title, &feed),
@@ -391,6 +392,7 @@ mod stub {
         _container: &gtk::Box,
         _title: &str,
         _track: Arc<TrackRemote>,
+        _session: Arc<gomon::CallSession>,
     ) -> Result<RemoteView, String> {
         Err(UNAVAILABLE.into())
     }
@@ -661,12 +663,18 @@ mod pipe {
     /// Decodes a remote track into a stream of frames.
     pub fn receive(
         track: Arc<TrackRemote>,
+        session: Arc<gomon::CallSession>,
     ) -> Result<(Receiver, async_channel::Receiver<Frame>), String> {
         let codec = track.codec();
         let mime = codec.capability.mime_type.to_lowercase();
         // The SFU registers exactly these two video codecs.
         let (encoding, decode) = match mime.as_str() {
-            "video/vp8" => ("VP8", "rtpvp8depay ! vp8dec"),
+            // After a loss: drop frames until a keyframe rather than show
+            // smeared ones, and ask for that keyframe (see below).
+            "video/vp8" => (
+                "VP8",
+                "rtpvp8depay wait-for-keyframe=true request-keyframe=true ! vp8dec",
+            ),
             "video/av1" => ("AV1", "rtpav1depay ! av1dec"),
             other => return Err(format!("no decoder for {other}")),
         };
@@ -676,6 +684,7 @@ mod pipe {
         let sink = element::<gst_app::AppSink>(&pipeline, "out")?;
 
         let rx = frames_from(&sink);
+        forward_keyframe_requests(&src, track.ssrc(), session);
 
         // The RTP the SFU sends us, byte for byte, is what the depayloader wants.
         runtime::runtime().spawn({
@@ -693,6 +702,35 @@ mod pipe {
 
         play(&pipeline)?;
         Ok((Receiver(pipeline), rx))
+    }
+
+    /// The depayloader asks upstream for a keyframe (`GstForceKeyUnit`) when
+    /// it sees a loss or starts mid-stream; upstream of `appsrc` is the SFU,
+    /// so that becomes a PLI. At most one per half second: a burst of losses
+    /// needs one keyframe, not one each.
+    fn forward_keyframe_requests(
+        src: &gst_app::AppSrc,
+        ssrc: u32,
+        session: Arc<gomon::CallSession>,
+    ) {
+        let Some(pad) = src.static_pad("src") else {
+            return;
+        };
+        let last = std::sync::Mutex::new(None::<std::time::Instant>);
+        pad.add_probe(gst::PadProbeType::EVENT_UPSTREAM, move |_, info| {
+            let is_request = info
+                .event()
+                .is_some_and(|e| gst_video::UpstreamForceKeyUnitEvent::parse(e).is_ok());
+            if is_request {
+                let mut last = last.lock().unwrap();
+                if last.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+                    *last = Some(std::time::Instant::now());
+                    let session = session.clone();
+                    runtime::runtime().spawn(async move { session.request_keyframe(ssrc).await });
+                }
+            }
+            gst::PadProbeReturn::Ok
+        });
     }
 
     /// Asks the desktop portal for a screen or window to share.
@@ -824,7 +862,7 @@ mod pipe {
             "appsrc name=in is-live=true format=time do-timestamp=true \
                caps=application/x-rtp,media=video,clock-rate=90000,\
 encoding-name={encoding},payload={payload_type} \
-             ! rtpjitterbuffer latency=150 ! {decode} ! videoconvert \
+             ! rtpjitterbuffer latency=150 do-lost=true ! {decode} ! videoconvert \
              ! appsink name=out caps=video/x-raw,format=RGBA \
                sync=false max-buffers=2 drop=true"
         )

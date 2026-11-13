@@ -1,0 +1,364 @@
+//! The text field both composers are made of — the channel's and a thread's.
+//!
+//! A reply is a message like any other, so it is written the same way: the
+//! same card, emoji button, send button, @/:/~ completion, Enter to send and
+//! Shift+Enter for a new line, pasted pictures and files, a field that grows
+//! with its text. Each pane adds only what is its own around it (the
+//! channel's options button and edit quote).
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gtk::glib;
+use gtk::prelude::*;
+
+use super::autocomplete::{Autocomplete, Query};
+use super::chat::{self, RenderContext};
+
+/// What a composer reports. Every hook is the pane's; the field only knows
+/// when to call them.
+pub struct ComposerHooks {
+    /// The trimmed text, after the field has been cleared.
+    pub on_send: Box<dyn Fn(String)>,
+    pub on_complete: Box<dyn Fn(Option<Query>)>,
+    /// Pasted files or a picture; `None` lets the paste through as text.
+    pub on_files: Option<Box<dyn Fn(Vec<PathBuf>)>>,
+    /// Up in an empty field; true when it was taken (edit the last message).
+    pub on_up_when_empty: Box<dyn Fn() -> bool>,
+    /// The text changed by typing (not by a restored draft): has it any?
+    pub on_changed: Box<dyn Fn(bool)>,
+}
+
+pub struct ComposerField {
+    /// `[card][send]`; a pane may prepend its own buttons.
+    pub row: gtk::Box,
+    /// The raised card holding the field; a pane may prepend a quote.
+    pub card: gtk::Box,
+    pub entry: gtk::TextView,
+    /// The hint shown while the field is empty.
+    pub hint: gtk::Label,
+    pub complete: Rc<Autocomplete>,
+    /// Set while text is put in programmatically, so it is not typing.
+    pub restoring: Rc<RefCell<bool>>,
+    /// Uploaded files waiting for the message, as chips over the field.
+    pub attachments: gtk::Box,
+}
+
+impl ComposerField {
+    pub fn new(
+        label: &str,
+        send_tooltip: &str,
+        context: &Rc<RefCell<Option<RenderContext>>>,
+        hooks: ComposerHooks,
+    ) -> ComposerField {
+        let entry = gtk::TextView::builder()
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .accepts_tab(false)
+            .hexpand(true)
+            .height_request(chat::COMPOSER_MIN_CONTENT_HEIGHT)
+            .top_margin(6)
+            .bottom_margin(6)
+            .left_margin(12)
+            .right_margin(12)
+            .build();
+        entry.update_property(&[gtk::accessible::Property::Label(label)]);
+        entry.add_css_class("message-input");
+
+        // The frame only caps the height; the card around it draws the field.
+        let (frame, hint) = chat::build_composer_frame(&entry);
+        frame.add_css_class("composer-input");
+        let field = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        field.append(&frame);
+        field.append(&chat::composer_emoji_button(&entry, context));
+        let card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .build();
+        card.add_css_class("card");
+        card.add_css_class("chat-container");
+        card.append(&field);
+
+        let send = gtk::Button::builder()
+            .icon_name(chat::COMPOSER_SEND_ICON)
+            .tooltip_text(send_tooltip)
+            .valign(gtk::Align::End)
+            .build();
+        send.add_css_class("suggested-action");
+        send.add_css_class("circular");
+
+        // Round buttons standing apart from a raised card that holds the
+        // text, all floating over the end of the feed.
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .build();
+        row.add_css_class("composer-row");
+        row.append(&card);
+        row.append(&send);
+
+        // Uploaded files wait here until a message carries them.
+        let attachments = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .margin_start(14)
+            .margin_end(14)
+            .margin_bottom(4)
+            .visible(false)
+            .build();
+
+        let ComposerHooks {
+            on_send,
+            on_complete,
+            on_files,
+            on_up_when_empty,
+            on_changed,
+        } = hooks;
+
+        let submit = Rc::new({
+            let entry = entry.clone();
+            let attachments = attachments.clone();
+            move || {
+                let buffer = entry.buffer();
+                let text = chat::composer_buffer_text(&buffer).trim().to_string();
+                // A pasted picture with nothing to say about it is a message:
+                // the chips — uploaded or still on their way — decide.
+                if text.is_empty() && !attachments.is_visible() {
+                    return;
+                }
+                buffer.set_text("");
+                on_send(text);
+            }
+        });
+        send.connect_clicked({
+            let submit = submit.clone();
+            move |_| submit()
+        });
+
+        // The completion popover has first refusal on keys: Enter picks a
+        // candidate when the list is open, and only sends when it is not.
+        let complete = Rc::new(Autocomplete::new(&entry, on_complete));
+
+        if let Some(on_files) = on_files {
+            entry.add_controller(paste_files(Rc::new(on_files)));
+        }
+
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed({
+            let complete = complete.clone();
+            let submit = submit.clone();
+            move |controller, key, _, modifier| {
+                if complete.handle_key(key) {
+                    return glib::Propagation::Stop;
+                }
+                // Up in an empty field edits your last message, as in
+                // Mattermost and Telegram.
+                let empty = controller
+                    .widget()
+                    .and_downcast::<gtk::TextView>()
+                    .is_some_and(|e| e.buffer().char_count() == 0);
+                if matches!(key, gtk::gdk::Key::Up | gtk::gdk::Key::KP_Up)
+                    && empty
+                    && modifier.is_empty()
+                    && on_up_when_empty()
+                {
+                    return glib::Propagation::Stop;
+                }
+                let enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
+                if enter && !modifier.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+                    submit();
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            }
+        });
+        entry.add_controller(keys);
+
+        let restoring = Rc::new(RefCell::new(false));
+        chat::picture_emoji_while_typing(&entry, context);
+        entry.buffer().connect_changed({
+            let restoring = restoring.clone();
+            let frame = frame.clone();
+            move |buffer| {
+                frame.set_height_request(chat::composer_content_height(buffer.line_count()));
+                // Restoring a draft is not typing.
+                if !*restoring.borrow() {
+                    on_changed(buffer.char_count() > 0);
+                }
+            }
+        });
+
+        ComposerField {
+            row,
+            card,
+            entry,
+            hint,
+            complete,
+            restoring,
+            attachments,
+        }
+    }
+
+    /// Redraws the files waiting to go out with the next message.
+    pub fn set_attachments(
+        &self,
+        files: &[(String, String)],
+        on_remove: impl Fn(String) + 'static,
+    ) {
+        while let Some(child) = self.attachments.first_child() {
+            self.attachments.remove(&child);
+        }
+        self.attachments.set_visible(!files.is_empty());
+
+        let on_remove = Rc::new(on_remove);
+        for (id, name) in files {
+            let label = gtk::Label::builder()
+                .label(name)
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .max_width_chars(24)
+                .build();
+            let remove = gtk::Button::builder()
+                .icon_name("window-close-symbolic")
+                .tooltip_text("Remove")
+                .build();
+            remove.add_css_class("flat");
+            remove.add_css_class("circular");
+            remove.connect_clicked({
+                let on_remove = on_remove.clone();
+                let id = id.clone();
+                move |_| on_remove(id.clone())
+            });
+
+            let chip = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(4)
+                .build();
+            chip.add_css_class("attachment-chip");
+            chip.append(&gtk::Image::from_icon_name("mail-attachment-symbolic"));
+            chip.append(&label);
+            chip.append(&remove);
+            self.attachments.append(&chip);
+        }
+    }
+
+    /// A file being uploaded shows as a chip that is not yet removable.
+    pub fn set_uploading(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.attachments.set_visible(true);
+        let spinner = gtk::Spinner::new();
+        spinner.start();
+        let chip = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .build();
+        chip.add_css_class("attachment-chip");
+        chip.append(&spinner);
+        chip.append(&gtk::Label::new(Some(&match count {
+            1 => "Uploading…".to_string(),
+            n => format!("Uploading {n} files…"),
+        })));
+        self.attachments.append(&chip);
+    }
+}
+
+/// Ctrl+V with an image or copied files on the clipboard attaches them.
+/// Pasting a screenshot is how most images get into a chat, and the
+/// alternative is saving it to disk first for no reason.
+fn paste_files(on_files: Rc<Box<dyn Fn(Vec<PathBuf>)>>) -> gtk::EventControllerKey {
+    let paste = gtk::EventControllerKey::new();
+    // Capture, because the text view's own Ctrl+V binding would otherwise
+    // take the keystroke first and paste nothing.
+    paste.set_propagation_phase(gtk::PropagationPhase::Capture);
+    paste.connect_key_pressed(move |controller, key, keycode, modifier| {
+        let Some(widget) = controller.widget() else {
+            return glib::Propagation::Proceed;
+        };
+        if !chat::is_paste(&widget.display(), key, keycode, modifier) {
+            return glib::Propagation::Proceed;
+        }
+        let clipboard = widget.clipboard();
+        let formats = clipboard.formats();
+        // Only claim the keystroke when there really is something to attach;
+        // otherwise the text paste has to go through untouched.
+        if formats.contains_type(gtk::gdk::FileList::static_type()) {
+            let on_files = on_files.clone();
+            clipboard.read_value_async(
+                gtk::gdk::FileList::static_type(),
+                glib::Priority::DEFAULT,
+                gtk::gio::Cancellable::NONE,
+                move |result| {
+                    let Ok(value) = result else { return };
+                    let Ok(list) = value.get::<gtk::gdk::FileList>() else {
+                        return;
+                    };
+                    let paths: Vec<_> = list.files().iter().filter_map(|f| f.path()).collect();
+                    if !paths.is_empty() {
+                        on_files(paths);
+                    }
+                },
+            );
+            return glib::Propagation::Stop;
+        }
+        if !formats.contains_type(gtk::gdk::Texture::static_type()) {
+            return glib::Propagation::Proceed;
+        }
+        let on_files = on_files.clone();
+        clipboard.read_texture_async(gtk::gio::Cancellable::NONE, move |result| {
+            let Ok(Some(texture)) = result else { return };
+            // The upload path takes paths, so the pasted image lands in a temp
+            // file that the OS cleans up.
+            let path =
+                std::env::temp_dir().join(format!("matras-paste-{}.png", glib::monotonic_time()));
+            if let Err(e) = texture.save_to_png(&path) {
+                tracing::warn!(error = %e, "could not save the pasted image");
+                return;
+            }
+            on_files(vec![path]);
+        });
+        glib::Propagation::Stop
+    });
+    paste
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_alone_sends_and_an_empty_field_does_not() {
+        let ran = crate::gtk_test::run(|| {
+            let sent = Rc::new(RefCell::new(Vec::new()));
+            let field = ComposerField::new(
+                "Reply",
+                "Reply",
+                &Rc::new(RefCell::new(None)),
+                ComposerHooks {
+                    on_send: Box::new({
+                        let sent = sent.clone();
+                        move |text| sent.borrow_mut().push(text)
+                    }),
+                    on_complete: Box::new(|_| {}),
+                    on_files: None,
+                    on_up_when_empty: Box::new(|| false),
+                    on_changed: Box::new(|_| {}),
+                },
+            );
+            let send = field
+                .row
+                .last_child()
+                .and_downcast::<gtk::Button>()
+                .unwrap();
+            send.emit_clicked();
+            assert!(sent.borrow().is_empty(), "nothing to send");
+
+            field.set_attachments(&[("f1".into(), "image.png".into())], |_| {});
+            send.emit_clicked();
+            assert_eq!(*sent.borrow(), vec![String::new()]);
+        });
+        if !ran {
+            eprintln!("no display: composer file test skipped");
+        }
+    }
+}

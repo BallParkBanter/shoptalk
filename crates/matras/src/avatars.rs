@@ -96,6 +96,13 @@ const VIDEO_HEAD_PREFIX: &str = "video-head:";
 /// Marks a cache key as a still taken from a video, which is made here rather
 /// than fetched.
 const POSTER_PREFIX: &str = "poster:";
+/// A call participant's picture by URL (public, no session needed).
+const PEER_PREFIX: &str = "peer-image:";
+
+/// The [`Avatars::apply`] key for a picture at `url`.
+pub fn peer_key(url: &str) -> String {
+    format!("{PEER_PREFIX}{url}")
+}
 
 /// How much of a video file to fetch for a poster attempt: enough to hold
 /// `ftyp` + `moov` for a phone-shot clip's sample table, tiny next to the
@@ -398,6 +405,9 @@ impl Avatars {
                         if let Some(file_id) = fetch_id.strip_prefix(FILE_PREFIX) {
                             return client.file_thumbnail_bytes(file_id).await;
                         }
+                        if let Some(url) = fetch_id.strip_prefix(PEER_PREFIX) {
+                            return client.external_image_bytes(url).await;
+                        }
                         if let Some(url) = fetch_id.strip_prefix(LINK_IMAGE_PREFIX) {
                             // The server's proxy when it has one; it refuses
                             // when it does not, and then the picture comes
@@ -501,7 +511,7 @@ impl Avatars {
                             inner.failed.insert(done_id.clone());
                         }
                         Err(e) => {
-                            tracing::debug!(error = %e, "avatar fetch failed");
+                            tracing::debug!(id = %done_id, error = %e, "avatar fetch failed");
                             inner.failed.insert(done_id.clone());
                         }
                     }

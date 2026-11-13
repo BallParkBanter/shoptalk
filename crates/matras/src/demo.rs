@@ -375,13 +375,38 @@ fn dev_channel_feed() -> ChannelFeed {
     );
     posts.push(bot);
 
+    // A long unbroken link with a site preview, as people paste them: at
+    // phone width neither may widen the feed past the window.
+    let mut link = post(
+        "p-link",
+        "c-dev",
+        "u-lena",
+        "Worth a look: https://docs.example.org/projects/matras/reference/composer-and-thread-panels-v2",
+        BASE + 1_850_000,
+    );
+    link.metadata = Some(mattermost_api::models::PostMetadata {
+        embeds: vec![mattermost_api::models::PostEmbed {
+            r#type: "opengraph".into(),
+            url: "https://docs.example.org/projects/matras/reference/composer-and-thread-panels-v2"
+                .into(),
+            data: Some(serde_json::json!({
+                "title": "Composer and thread panels: one field for both, completions included",
+                "description": "How the channel and the thread share one text field — card, emoji, completion, pasted files — and what each pane adds around it, with a note on phone widths.",
+                "images": [{"url": "https://docs.example.org/og.png", "width": 0, "height": 0}],
+            })),
+        }],
+        ..Default::default()
+    });
+    posts.push(link);
+
     // The call happening now, as the plugin's card.
     posts.push(call_card(
         "p-call-live",
         "u-sara",
         serde_json::json!({
-            "call_id": "call-demo", "state": "ACTIVE", "participants": 3, "pin": "7376",
-            "participant_names": "Sara Okafor, Lena Petrova, Mikk Tamm",
+            "call_id": "call-demo", "state": "ACTIVE", "participants": 11, "pin": "7376",
+            // As long as a real meeting's: the card has to wrap it at phone width.
+            "participant_names": "Переговорка «Плутон 306», Сопин Евгений Денисович, Sara Okafor, Удалов Дмитрий Владиславович, Lena Petrova, Петрухин Владислав Игоревич, Mikk Tamm, Переговорка «Большая ОБН»",
         }),
         BASE + 1_900_000,
     ));

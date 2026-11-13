@@ -632,6 +632,12 @@ impl Room {
         self.remote.lock().unwrap().values().cloned().collect()
     }
 
+    /// Asks the sender of a remote video for a keyframe: the decoder lost
+    /// packets, or has not seen a keyframe yet.
+    pub async fn request_keyframe(&self, ssrc: u32) {
+        send_pli(&self.link(), ssrc).await;
+    }
+
     pub fn is_muted(&self) -> bool {
         self.muted.load(Ordering::SeqCst)
     }
@@ -960,13 +966,7 @@ impl Room {
         }
         if track.kind() == RTPCodecType::Video {
             // Video subscribed mid-stream is grey until the next keyframe.
-            let _ = link
-                .subscriber
-                .write_rtcp(&[Box::new(PictureLossIndication {
-                    sender_ssrc: 0,
-                    media_ssrc: track.ssrc(),
-                })])
-                .await;
+            send_pli(link, track.ssrc()).await;
         }
         self.remote.lock().unwrap().insert(
             track_sid.clone(),
@@ -1280,6 +1280,16 @@ impl Drop for Room {
 
 /// A link died. Without a rejoin that is the end, as before; with one, the
 /// room says it is reconnecting and the rejoin loop takes over.
+async fn send_pli(link: &Link, ssrc: u32) {
+    let _ = link
+        .subscriber
+        .write_rtcp(&[Box::new(PictureLossIndication {
+            sender_ssrc: 0,
+            media_ssrc: ssrc,
+        })])
+        .await;
+}
+
 fn lost(room: &Arc<Room>, link: &Arc<Link>, reason: DisconnectReason) {
     if link.lost.swap(true, Ordering::SeqCst)
         || !room.is_current(link)
