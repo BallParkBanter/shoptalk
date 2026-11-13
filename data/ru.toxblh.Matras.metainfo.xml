@@ -38,6 +38,16 @@
   </content_rating>
 
   <releases>
+    <release version="1.2.1" date="2026-11-13">
+      <description>
+        <ul>
+          <li>Markdown tables are drawn as tables</li>
+          <li>The chat header shows when someone was last online, or how many members are online; a click opens the profile or the member list</li>
+          <li>@ suggestions put the people of the thread or channel first</li>
+          <li>Call participants in the sidebar overlap like in the web client</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.0" date="2026-11-13">
       <description>
         <ul>
