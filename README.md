@@ -1,3 +1,20 @@
+# Shoptalk
+
+Shoptalk is work chat (Mattermost) for Homefront phones, part of the Nura app suite.
+
+It is a soft fork of **[Matras](https://altlinux.space/toxblh/matras)**, the GTK 4 / Rust
+Mattermost client by **Anton Palgunov (toxblh)**, licensed GPL-3.0-only. All the hard work
+of the client is his. Our changes sit on top as small topic branches so upstream updates
+merge cleanly; how that works is in [docs/FORK.md](docs/FORK.md). Shoptalk is GPL-3.0-only
+too (see `LICENSE`); upstream's copyright and author lines are kept.
+
+* Upstream: https://altlinux.space/toxblh/matras
+* This repo: https://gitea.apps.bray.house/bobray/shoptalk (mirror: https://github.com/BallParkBanter/shoptalk)
+
+What follows is upstream's own README, unchanged.
+
+* * *
+
 # Matras
 
 A native Mattermost client for GNOME — GTK4 + libadwaita, in Rust.
