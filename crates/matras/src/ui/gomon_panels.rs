@@ -14,7 +14,8 @@
 //! [`Ui::gomon_snapshot`] redraws. The chat is re-read (`after_rev`) on the
 //! same wake-up, as the web's ChatStore is.
 //!
-//! Texts are Russian, as in meeting-web and the mobile call screen.
+//! Texts are English. The server may still answer in Russian (meeting-web is
+//! Russian); such messages are shown as they come.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
@@ -33,33 +34,33 @@ use crate::runtime;
 
 // ------------------------------------------------------------------- texts
 
-/// Russian text for a media API error code (`call_core/errors.ts`). A
-/// server message that is already Russian is shown as is.
+/// Text for a media API error code (`call_core/errors.ts`). A server
+/// message that is already Russian (the server's own wording) is shown as is.
 fn human(code: &str, message: &str) -> String {
     if message.chars().any(|c| matches!(c, 'А'..='я' | 'Ё' | 'ё')) {
         return message.to_string();
     }
-    let ru = match code {
-        "validation" => "Проверьте введённые данные.",
-        "conflict" => "Действие конфликтует с текущим состоянием. Обновите и попробуйте снова.",
-        "version_conflict" => "Данные изменил кто-то другой. Обновите.",
-        "gone" => "Это больше недоступно.",
-        "forbidden" => "Недостаточно прав для этого действия.",
-        "not_found" => "Не найдено.",
-        "unauthenticated" | "unauthorized" => "Сеанс истёк — войдите снова.",
-        "unavailable" => "Сервис временно недоступен. Попробуйте позже.",
-        "rate_limited" => "Слишком много попыток. Подождите немного.",
-        "invalid_transition" => "Сейчас это действие недоступно.",
-        "internal" => "Внутренняя ошибка. Попробуйте ещё раз.",
-        "upstream" => "Внешний сервис не ответил. Попробуйте позже.",
-        "too_large" => "Файл слишком большой.",
-        "unsupported_media_type" => "Неподдерживаемый формат файла.",
-        "idempotency_mismatch" => "Повторный запрос не совпал с исходным. Обновите.",
-        "network" => "Нет связи с сервером.",
-        _ if message.is_empty() => "Что-то пошло не так.",
+    let text = match code {
+        "validation" => "Check what you entered.",
+        "conflict" => "This conflicts with the current state. Refresh and try again.",
+        "version_conflict" => "Someone else changed this. Refresh.",
+        "gone" => "This is no longer available.",
+        "forbidden" => "You do not have permission to do this.",
+        "not_found" => "Not found.",
+        "unauthenticated" | "unauthorized" => "Your session expired. Sign in again.",
+        "unavailable" => "The service is temporarily unavailable. Try again later.",
+        "rate_limited" => "Too many attempts. Wait a moment.",
+        "invalid_transition" => "This is not available right now.",
+        "internal" => "Internal error. Try again.",
+        "upstream" => "An external service did not answer. Try again later.",
+        "too_large" => "The file is too large.",
+        "unsupported_media_type" => "Unsupported file format.",
+        "idempotency_mismatch" => "The repeated request did not match the original. Refresh.",
+        "network" => "No connection to the server.",
+        _ if message.is_empty() => "Something went wrong.",
         _ => return message.to_string(),
     };
-    ru.to_string()
+    text.to_string()
 }
 
 /// What to tell people about a failed call command (`humanError`).
@@ -74,11 +75,11 @@ pub(super) fn human_error(e: &GomonError) -> String {
 /// Why the call is over for us, by the server's final connection state.
 pub(super) fn ended_text(reason: &str) -> &'static str {
     match reason {
-        "REMOVED" => "Вас удалили из звонка",
-        "AUTH_REVOKED" => "Доступ к звонку отозван",
-        "DISCONNECTED" => "Связь со звонком потеряна",
-        "MEDIA_FAILED" => "Не удалось подключить звук и видео: возможно, сеть блокирует звонки",
-        _ => "Звонок завершён",
+        "REMOVED" => "You were removed from the call",
+        "AUTH_REVOKED" => "Your access to the call was revoked",
+        "DISCONNECTED" => "Lost the connection to the call",
+        "MEDIA_FAILED" => "Could not connect audio and video: the network may be blocking calls",
+        _ => "Call ended",
     }
 }
 
@@ -89,22 +90,22 @@ fn chat_error(e: &GomonError, max_bytes: u64) -> String {
         _ => return human_error(e),
     };
     let text = match code {
-        "executable" => "Исполняемые файлы и скрипты отправлять нельзя.",
-        "forbidden_type" => "Этот тип файла не разрешён политикой организации.",
-        "type_mismatch" => "Содержимое файла не совпадает с его расширением.",
+        "executable" => "Programs and scripts cannot be sent.",
+        "forbidden_type" => "Your organization does not allow this file type.",
+        "type_mismatch" => "The file's contents do not match its extension.",
         "too_large" if max_bytes > 0 => {
-            return format!("Файл больше допустимого размера ({}).", fmt_size(max_bytes))
+            return format!("The file is larger than allowed ({}).", fmt_size(max_bytes))
         }
-        "too_large" => "Файл слишком большой.",
-        "infected" => "Антивирус обнаружил угрозу в файле — он не отправлен.",
-        "files_disabled" => "Отправка файлов отключена политикой организации.",
-        "scanner_unavailable" => "Проверка файлов временно недоступна. Попробуйте позже.",
-        "quota_exceeded" => "Хранилище файлов этой встречи заполнено.",
-        "rate_limited" => "Слишком часто. Подождите несколько секунд.",
-        "invalid_transition" => "Встреча уже завершена — писать в чат нельзя.",
-        "validation" if raw.contains("longer") => "Сообщение слишком длинное.",
-        "validation" if raw.contains("empty") => "Пустое сообщение.",
-        "validation" => "Проверьте сообщение.",
+        "too_large" => "The file is too large.",
+        "infected" => "The virus scanner found a threat in the file, so it was not sent.",
+        "files_disabled" => "Your organization has turned off file sending.",
+        "scanner_unavailable" => "File scanning is temporarily unavailable. Try again later.",
+        "quota_exceeded" => "This meeting's file storage is full.",
+        "rate_limited" => "Too often. Wait a few seconds.",
+        "invalid_transition" => "The meeting has ended, so the chat is closed.",
+        "validation" if raw.contains("longer") => "The message is too long.",
+        "validation" if raw.contains("empty") => "The message is empty.",
+        "validation" => "Check the message.",
         _ => return human_error(e),
     };
     text.to_string()
@@ -113,12 +114,12 @@ fn chat_error(e: &GomonError, max_bytes: u64) -> String {
 /// Dial and phone-line errors (`call_core/sip.ts` `sipError`).
 fn sip_error(e: &GomonError) -> String {
     let text = match e.code() {
-        Some("sip_destination_forbidden") => "Этот номер не входит в разрешённые направления.",
-        Some("sip_quota_exceeded") => "Превышена квота исходящих звонков.",
-        Some("sip_lines_busy") => "Все телефонные линии заняты.",
-        Some("sip_no_trunk") => "Телефония не настроена администратором.",
-        Some("forbidden") => "Звонить на телефоны могут только ведущие.",
-        Some("validation") => "Проверьте номер.",
+        Some("sip_destination_forbidden") => "This number is not in the allowed destinations.",
+        Some("sip_quota_exceeded") => "The outgoing call quota is used up.",
+        Some("sip_lines_busy") => "All phone lines are busy.",
+        Some("sip_no_trunk") => "Phone calling has not been set up by an administrator.",
+        Some("forbidden") => "Only hosts can call phones.",
+        Some("validation") => "Check the number.",
         _ => return human_error(e),
     };
     text.to_string()
@@ -127,45 +128,45 @@ fn sip_error(e: &GomonError) -> String {
 /// A phone leg's state → label and a style class for its tone.
 fn leg_state(state: &str) -> (&str, &'static str) {
     match state {
-        "REQUESTED" => ("Запрос…", ""),
-        "VALIDATING" => ("Проверка…", ""),
-        "DIALING" => ("Набор номера", "accent"),
-        "RINGING" => ("Звонит", "accent"),
-        "ANSWERED" => ("На связи", "success"),
-        "BUSY" => ("Занято", "warning"),
-        "NO_ANSWER" => ("Не ответил", "warning"),
-        "FAILED" => ("Не удалось", "error"),
-        "CANCELLING" => ("Отмена…", ""),
-        "CANCELLED" => ("Отменён", ""),
-        "UNKNOWN_OUTCOME" => ("Исход неизвестен", "error"),
-        "HANGING_UP" => ("Кладём трубку…", ""),
-        "HUNG_UP" => ("Завершён", ""),
-        "REJECTED" => ("Отклонён", "error"),
-        "IVR" => ("В голосовом меню", "accent"),
-        "WAITING_LOBBY" => ("Ждёт в лобби", "warning"),
-        "CONNECTING" => ("Подключается", "accent"),
+        "REQUESTED" => ("Requesting…", ""),
+        "VALIDATING" => ("Checking…", ""),
+        "DIALING" => ("Dialing", "accent"),
+        "RINGING" => ("Ringing", "accent"),
+        "ANSWERED" => ("Connected", "success"),
+        "BUSY" => ("Busy", "warning"),
+        "NO_ANSWER" => ("No answer", "warning"),
+        "FAILED" => ("Failed", "error"),
+        "CANCELLING" => ("Cancelling…", ""),
+        "CANCELLED" => ("Cancelled", ""),
+        "UNKNOWN_OUTCOME" => ("Outcome unknown", "error"),
+        "HANGING_UP" => ("Hanging up…", ""),
+        "HUNG_UP" => ("Ended", ""),
+        "REJECTED" => ("Declined", "error"),
+        "IVR" => ("In the voice menu", "accent"),
+        "WAITING_LOBBY" => ("Waiting in the lobby", "warning"),
+        "CONNECTING" => ("Connecting", "accent"),
         other => (other, ""),
     }
 }
 
 fn invitation_state(state: &str) -> &'static str {
     match state {
-        "ACCEPTED" => "принял",
-        "DECLINED" => "отклонил",
-        "EXPIRED" | "MISSED" => "не ответил",
-        "BUSY" => "занят",
-        "CANCELLED" => "отменено",
-        "FAILED" => "не доставлено",
-        _ => "вызов…",
+        "ACCEPTED" => "accepted",
+        "DECLINED" => "declined",
+        "EXPIRED" | "MISSED" => "no answer",
+        "BUSY" => "busy",
+        "CANCELLED" => "cancelled",
+        "FAILED" => "not delivered",
+        _ => "calling…",
     }
 }
 
 fn retention_label(r: &str) -> &str {
     match r {
-        "unlimited" => "Без ограничения",
-        "365d" => "1 год",
-        "90d" => "90 дней",
-        "30d" => "30 дней",
+        "unlimited" => "No limit",
+        "365d" => "1 year",
+        "90d" => "90 days",
+        "30d" => "30 days",
         other => other,
     }
 }
@@ -174,23 +175,23 @@ fn retention_label(r: &str) -> &str {
 fn rec_outcome(state: &str, reason: Option<&str>) -> String {
     let reason = reason.unwrap_or_default();
     match state {
-        "READY" => "Запись сохранена — она в разделе «Записи»".into(),
-        "PARTIAL" => format!("Запись прервалась и сохранена частично: {reason}"),
-        "FAILED" => format!("Запись не удалась: {reason}"),
-        _ => "Запись остановлена".into(),
+        "READY" => "Recording saved. It is under Recordings".into(),
+        "PARTIAL" => format!("The recording was cut short and partly saved: {reason}"),
+        "FAILED" => format!("Recording failed: {reason}"),
+        _ => "Recording stopped".into(),
     }
 }
 
 fn fmt_size(b: u64) -> String {
     const MB: u64 = 1 << 20;
     if b >= 10 * MB {
-        format!("{} МБ", b / MB)
+        format!("{} MB", b / MB)
     } else if b >= MB {
-        format!("{:.1} МБ", b as f64 / MB as f64)
+        format!("{:.1} MB", b as f64 / MB as f64)
     } else if b >= 1024 {
-        format!("{} КБ", (b as f64 / 1024.0).round())
+        format!("{} KB", (b as f64 / 1024.0).round())
     } else {
-        format!("{b} Б")
+        format!("{b} B")
     }
 }
 
@@ -499,7 +500,7 @@ impl Ui {
 
     fn copy_text(&self, text: &str) {
         self.window.clipboard().set_text(text);
-        self.toast("Скопировано");
+        self.toast("Copied");
     }
 
     fn open_url(&self, url: &str) {
@@ -532,7 +533,7 @@ impl Ui {
             .build();
         title.add_css_class("heading");
         let close = gtk::Button::from_icon_name("window-close-symbolic");
-        close.set_tooltip_text(Some("Закрыть"));
+        close.set_tooltip_text(Some("Close"));
         close.add_css_class("flat");
         close.connect_clicked({
             let ui = self.clone();
@@ -560,7 +561,7 @@ impl Ui {
         chat_list.set_margin_end(8);
         chat_list.set_margin_top(6);
         chat_list.set_margin_bottom(6);
-        let chat_empty = dim("Сообщений пока нет. Их увидят все участники встречи.");
+        let chat_empty = dim("No messages yet. Everyone in the meeting will see them.");
         chat_empty.set_margin_start(12);
         chat_empty.set_margin_end(12);
         chat_empty.set_margin_top(12);
@@ -580,7 +581,7 @@ impl Ui {
             .build();
         let pending_remove = gtk::Button::from_icon_name("window-close-symbolic");
         pending_remove.add_css_class("flat");
-        pending_remove.set_tooltip_text(Some("Убрать файл"));
+        pending_remove.set_tooltip_text(Some("Remove File"));
         pending_remove.connect_clicked({
             let ui = self.clone();
             move |_| {
@@ -599,14 +600,14 @@ impl Ui {
         pending_row.append(&pending_remove);
         pending_row.set_visible(false);
         let attach = gtk::Button::from_icon_name("mail-attachment-symbolic");
-        attach.set_tooltip_text(Some("Прикрепить файл"));
+        attach.set_tooltip_text(Some("Attach File"));
         attach.add_css_class("flat");
         attach.connect_clicked({
             let ui = self.clone();
             move |_| ui.pick_chat_file()
         });
         let entry = gtk::Entry::builder()
-            .placeholder_text("Сообщение")
+            .placeholder_text("Message")
             .hexpand(true)
             .max_length(4000)
             .build();
@@ -615,7 +616,7 @@ impl Ui {
             move |_| ui.send_chat()
         });
         let send = gtk::Button::from_icon_name(super::chat::COMPOSER_SEND_ICON);
-        send.set_tooltip_text(Some("Отправить"));
+        send.set_tooltip_text(Some("Send"));
         send.add_css_class("suggested-action");
         send.add_css_class("circular");
         send.connect_clicked({
@@ -635,15 +636,15 @@ impl Ui {
         chat_page.append(&chat_error);
         chat_page.append(&pending_row);
         chat_page.append(&composer);
-        stack.add_titled(&chat_page, Some("chat"), "Чат");
+        stack.add_titled(&chat_page, Some("chat"), "Chat");
 
         // --- people
         let people = page();
-        stack.add_titled(&scrolled(&people), Some("people"), "Участники");
+        stack.add_titled(&scrolled(&people), Some("people"), "Participants");
 
         // --- invite
         let invite_search = gtk::SearchEntry::builder()
-            .placeholder_text("Поиск")
+            .placeholder_text("Search")
             .search_delay(200)
             .build();
         invite_search.connect_search_changed({
@@ -654,20 +655,20 @@ impl Ui {
         let invite_page = page();
         invite_page.append(&invite_search);
         invite_page.append(&invite_list);
-        stack.add_titled(&scrolled(&invite_page), Some("invite"), "Пригласить");
+        stack.add_titled(&scrolled(&invite_page), Some("invite"), "Invite");
 
         // --- access
         let access = page();
         stack.add_titled(
             &scrolled(&access),
             Some("access"),
-            "Гостевая ссылка и доступ",
+            "Guest Link and Access",
         );
 
         // --- phone
         let phone_info = vbox(4);
         let phone_number = gtk::Entry::builder()
-            .placeholder_text("Номер телефона")
+            .placeholder_text("Phone number")
             .input_purpose(gtk::InputPurpose::Phone)
             .hexpand(true)
             .build();
@@ -685,13 +686,13 @@ impl Ui {
             let dial = dial.clone();
             move |_| dial()
         });
-        let dial_button = button("Позвонить", dial);
+        let dial_button = button("Call", dial);
         dial_button.add_css_class("suggested-action");
         let number_row = hbox(6);
         number_row.append(&phone_number);
         number_row.append(&dial_button);
         let phone_search = gtk::SearchEntry::builder()
-            .placeholder_text("Имя или компания")
+            .placeholder_text("Name or company")
             .search_delay(200)
             .build();
         phone_search.connect_search_changed({
@@ -703,25 +704,25 @@ impl Ui {
         phone_error.add_css_class("error");
         phone_error.set_visible(false);
         let phone_dial = vbox(6);
-        phone_dial.append(&section("Позвонить на телефон"));
+        phone_dial.append(&section("Call a Phone"));
         phone_dial.append(&number_row);
         phone_dial.append(&phone_error);
-        phone_dial.append(&dim("Сотрудник или партнёр"));
+        phone_dial.append(&dim("Colleague or partner"));
         phone_dial.append(&phone_search);
         phone_dial.append(&phone_dir);
-        let phone_only_host = dim("Звонить на телефоны из этого звонка может ведущий.");
+        let phone_only_host = dim("The host can call phones from this call.");
         let phone_legs = vbox(6);
         let phone_page = page();
         phone_page.append(&phone_info);
         phone_page.append(&phone_dial);
         phone_page.append(&phone_only_host);
-        phone_page.append(&section("Телефонные линии"));
+        phone_page.append(&section("Phone Lines"));
         phone_page.append(&phone_legs);
         // Tones: an extension or a voice menu on the other end. LiveKit SIP
         // turns them into RFC 4733 events on every phone line of the room.
         let phone_tones = vbox(6);
         phone_tones.set_visible(false);
-        phone_tones.append(&section("Тональный набор"));
+        phone_tones.append(&section("Keypad Tones"));
         let phone_sent = dim("");
         let keypad = gtk::Grid::builder()
             .row_spacing(6)
@@ -743,7 +744,7 @@ impl Ui {
         phone_tones.append(&keypad);
         phone_tones.append(&phone_sent);
         phone_page.append(&phone_tones);
-        stack.add_titled(&scrolled(&phone_page), Some("phone"), "Телефон");
+        stack.add_titled(&scrolled(&phone_page), Some("phone"), "Phone");
 
         stack.connect_visible_child_name_notify({
             let ui = self.clone();
@@ -771,12 +772,12 @@ impl Ui {
             .visible(false)
             .build();
         rec.add_css_class("gomon-rec");
-        let (chat_button, chat_badge) = badge_button("chat-message-new-symbolic", "Чат");
+        let (chat_button, chat_badge) = badge_button("chat-message-new-symbolic", "Chat");
         chat_button.connect_clicked({
             let ui = self.clone();
             move |_| ui.toggle_panel("chat")
         });
-        let (people_button, people_badge) = badge_button("system-users-symbolic", "Участники");
+        let (people_button, people_badge) = badge_button("system-users-symbolic", "Participants");
         people_button.connect_clicked({
             let ui = self.clone();
             move |_| ui.toggle_panel("people")
@@ -792,11 +793,11 @@ impl Ui {
             .xalign(0.0)
             .hexpand(true)
             .build();
-        let deny = button("Отклонить", {
+        let deny = button("Decline", {
             let ui = self.clone();
             move || ui.answer_knock(false)
         });
-        let knock_admit = button("Впустить", {
+        let knock_admit = button("Let In", {
             let ui = self.clone();
             move || ui.answer_knock(true)
         });
@@ -875,7 +876,7 @@ impl Ui {
         );
 
         stack.set_visible_child_name("chat");
-        title.set_text("Чат");
+        title.set_text("Chat");
         let ext = Ext {
             ui: Rc::downgrade(self),
             cur: RefCell::default(),
@@ -1184,31 +1185,31 @@ impl Ui {
         }
         let m = &ext.menu;
         m.remove_all();
-        m.append(Some("Чат"), Some("call.gomon-chat"));
-        m.append(Some("Участники"), Some("call.gomon-people"));
-        m.append(Some("Пригласить"), Some("call.gomon-invite"));
-        m.append(Some("Гостевая ссылка и доступ"), Some("call.gomon-access"));
+        m.append(Some("Chat"), Some("call.gomon-chat"));
+        m.append(Some("Participants"), Some("call.gomon-people"));
+        m.append(Some("Invite"), Some("call.gomon-invite"));
+        m.append(Some("Guest Link and Access"), Some("call.gomon-access"));
         if sip {
-            m.append(Some("Телефон"), Some("call.gomon-phone"));
+            m.append(Some("Phone"), Some("call.gomon-phone"));
         }
         if call.moderator() {
             let text = if call.recording.is_some() {
-                "Остановить запись"
+                "Stop Recording"
             } else {
-                "Начать запись"
+                "Start Recording"
             };
             m.append(Some(text), Some("call.gomon-record"));
         }
-        m.append(Some("Записи встреч"), Some("call.gomon-recordings"));
+        m.append(Some("Meeting Recordings"), Some("call.gomon-recordings"));
         if can.mute_all {
             m.append(
-                Some("Выключить микрофоны всем"),
+                Some("Mute Everyone"),
                 Some("call.gomon-mute-all"),
             );
         }
         if call.meet_url.is_some() {
             m.append(
-                Some("Скопировать ссылку на встречу"),
+                Some("Copy Meeting Link"),
                 Some("call.gomon-copy-link"),
             );
         }
@@ -1284,19 +1285,19 @@ impl Ui {
         let what = if m.text.is_empty() {
             m.file
                 .as_ref()
-                .map(|f| format!("Файл: {}", f.name))
+                .map(|f| format!("File: {}", f.name))
                 .unwrap_or_default()
         } else {
             m.text.clone()
         };
         let title = if m.mentions_me {
-            format!("{} упомянул(а) вас: {what}", m.author.name)
+            format!("{} mentioned you: {what}", m.author.name)
         } else {
             format!("{}: {what}", m.author.name)
         };
         let toast = adw::Toast::builder()
             .title(glib::markup_escape_text(&title).as_str())
-            .button_label("Открыть")
+            .button_label("Open")
             .timeout(5)
             .build();
         let ui = self.clone();
@@ -1379,7 +1380,7 @@ impl Ui {
             let head = hbox(6);
             let name = gtk::Label::builder()
                 .label(if m.author.me {
-                    format!("{} (вы)", m.author.name)
+                    format!("{} (you)", m.author.name)
                 } else {
                     m.author.name.clone()
                 })
@@ -1389,7 +1390,7 @@ impl Ui {
             name.add_css_class("heading");
             head.append(&name);
             if m.author.kind == "guest" {
-                head.append(&dim("Гость"));
+                head.append(&dim("Guest"));
             }
             if m.source == "mattermost" {
                 head.append(&dim("Mattermost"));
@@ -1398,7 +1399,7 @@ impl Ui {
             row.append(&head);
         }
         if m.deleted {
-            row.append(&dim("Сообщение удалено"));
+            row.append(&dim("Message deleted"));
             return row;
         }
         if !m.text.is_empty() {
@@ -1427,7 +1428,7 @@ impl Ui {
             let open = gtk::Button::builder()
                 .child(&content)
                 .halign(gtk::Align::Start)
-                .tooltip_text(format!("Открыть {}", file.name))
+                .tooltip_text(format!("Open {}", file.name))
                 .build();
             let (ui, id) = (self.clone(), file.file_id.clone());
             open.connect_clicked(move |_| ui.open_chat_file(&id));
@@ -1448,7 +1449,7 @@ impl Ui {
     fn pick_chat_file(self: &Rc<Self>) {
         let ui = self.clone();
         gtk::FileDialog::builder()
-            .title("Прикрепить файл")
+            .title("Attach File")
             .modal(true)
             .build()
             .open(Some(&self.window), None::<&gio::Cancellable>, move |r| {
@@ -1481,7 +1482,7 @@ impl Ui {
         ext.chat_error.set_visible(too_big);
         if too_big {
             ext.chat_error.set_text(&format!(
-                "Файл больше {} — такой отправить нельзя.",
+                "The file is larger than {}, so it cannot be sent.",
                 fmt_size(max)
             ));
         }
@@ -1501,7 +1502,7 @@ impl Ui {
         ext.send.set_sensitive(false);
         ext.chat_error.set_visible(false);
         if file.is_some() {
-            ext.pending_label.set_text("Загрузка…");
+            ext.pending_label.set_text("Loading…");
         }
         let ui = self.clone();
         glib::spawn_future_local(async move {
@@ -1522,7 +1523,7 @@ impl Ui {
                 .is_some_and(|(_, b)| max > 0 && b.len() as u64 > max)
             {
                 return ui.chat_failed(&format!(
-                    "Файл больше {} — такой отправить нельзя.",
+                    "The file is larger than {}, so it cannot be sent.",
                     fmt_size(max)
                 ));
             }
@@ -1645,7 +1646,7 @@ impl Ui {
         ext.people_badge.set_visible(!lobby.is_empty());
         ext.people_badge.set_text(&lobby.len().to_string());
         ext.people_badge.add_css_class("mention");
-        let title = format!("Участники · {}", present.len());
+        let title = format!("Participants · {}", present.len());
         if let Some(child) = ext.stack.child_by_name("people") {
             ext.stack.page(&child).set_title(&title);
             if ext.stack.visible_child_name().as_deref() == Some("people") {
@@ -1655,9 +1656,9 @@ impl Ui {
 
         // The lobby: guests waiting for a moderator.
         if !lobby.is_empty() {
-            b.append(&section(&format!("Ждут входа · {}", lobby.len())));
+            b.append(&section(&format!("Waiting to Join · {}", lobby.len())));
             if call.locked {
-                b.append(&dim("Вход закрыт: новые участники не могут войти"));
+                b.append(&dim("Joining is closed: new participants cannot join"));
             }
             for a in &lobby {
                 let row = hbox(8);
@@ -1665,14 +1666,14 @@ impl Ui {
                 let names = vbox(0);
                 names.set_hexpand(true);
                 names.append(&one_line(&a.display_name));
-                names.append(&dim("Гость"));
+                names.append(&dim("Guest"));
                 row.append(&names);
-                let deny = button("Отклонить", {
+                let deny = button("Decline", {
                     let (ui, id) = (self.clone(), a.admission_id.clone());
                     move || ui.admit(&id, false)
                 });
                 deny.set_valign(gtk::Align::Center);
-                let admit = button("Впустить", {
+                let admit = button("Let In", {
                     let (ui, id) = (self.clone(), a.admission_id.clone());
                     move || ui.admit(&id, true)
                 });
@@ -1701,16 +1702,16 @@ impl Ui {
             .row_spacing(6)
             .max_children_per_line(3)
             .build();
-        actions.append(&button("Пригласить", {
+        actions.append(&button("Invite", {
             let ui = self.clone();
             move || ui.open_panel("invite")
         }));
-        actions.append(&button("Гостевая ссылка", {
+        actions.append(&button("Guest Link", {
             let ui = self.clone();
             move || ui.open_panel("access")
         }));
         if conf.can.mute_all && present.len() > 1 {
-            actions.append(&button("Выключить микрофоны всем", {
+            actions.append(&button("Mute Everyone", {
                 let ui = self.clone();
                 move || ui.mute_all()
             }));
@@ -1719,7 +1720,7 @@ impl Ui {
 
         // The hand queue, in order.
         if !conf.hands.is_empty() {
-            b.append(&section(&format!("Поднятые руки · {}", conf.hands.len())));
+            b.append(&section(&format!("Raised Hands · {}", conf.hands.len())));
             let mut hands = conf.hands.clone();
             hands.sort_by_key(|h| h.position.unwrap_or(u32::MAX));
             for hand in hands {
@@ -1737,9 +1738,9 @@ impl Ui {
                     .first()
                     .filter(|_| conf.can.lower_other_hand)
                 {
-                    let lower = gtk::Button::with_label("Опустить");
+                    let lower = gtk::Button::with_label("Lower");
                     lower.add_css_class("flat");
-                    lower.set_tooltip_text(Some("Опустить руку"));
+                    lower.set_tooltip_text(Some("Lower Hand"));
                     let (ui, conn) = (self.clone(), conn.clone());
                     lower.connect_clicked(move |_| {
                         ui.host_control(conn.clone(), HostAction::LowerHand)
@@ -1750,7 +1751,7 @@ impl Ui {
             }
         }
 
-        b.append(&section(&format!("В звонке · {}", present.len())));
+        b.append(&section(&format!("In Call · {}", present.len())));
         for c in &present {
             let me = c.connection_id == cur.me;
             let (mic, cam) = media
@@ -1769,7 +1770,7 @@ impl Ui {
             names.append(
                 &gtk::Label::builder()
                     .label(if me {
-                        format!("{} (вы)", c.display_name)
+                        format!("{} (you)", c.display_name)
                     } else {
                         c.display_name.clone()
                     })
@@ -1781,11 +1782,11 @@ impl Ui {
             let host = principal.is_some() && principal == call.host_id.as_deref();
             let cohost = principal.is_some_and(|p| call.cohost_ids.iter().any(|x| x == p));
             let role = if c.kind == "guest" {
-                "Гость"
+                "Guest"
             } else if host {
-                "Организатор"
+                "Organizer"
             } else if cohost {
-                "Соорганизатор"
+                "Co-organizer"
             } else {
                 ""
             };
@@ -1795,7 +1796,7 @@ impl Ui {
             row.append(&names);
             if conf.hand_of(&c.connection_id).is_some() {
                 let hand = gtk::Label::new(Some("✋"));
-                hand.set_tooltip_text(Some("Поднята рука"));
+                hand.set_tooltip_text(Some("Hand raised"));
                 row.append(&hand);
             }
             let cam_icon = gtk::Image::from_icon_name(if cam {
@@ -1807,9 +1808,9 @@ impl Ui {
                 cam_icon.add_css_class("dim-label");
             }
             cam_icon.set_tooltip_text(Some(if cam {
-                "Камера включена"
+                "Camera on"
             } else {
-                "Камера выключена"
+                "Camera off"
             }));
             row.append(&cam_icon);
             let mic_icon = gtk::Image::from_icon_name(if mic {
@@ -1821,9 +1822,9 @@ impl Ui {
                 mic_icon.add_css_class("error");
             }
             mic_icon.set_tooltip_text(Some(if mic {
-                "Микрофон включён"
+                "Microphone on"
             } else {
-                "Микрофон выключен"
+                "Microphone off"
             }));
             row.append(&mic_icon);
             if call.moderator() && !me {
@@ -1842,7 +1843,7 @@ impl Ui {
             .filter(|i| !present_ids.contains(&i.invitee_id))
             .collect();
         if !invited.is_empty() {
-            b.append(&section("Приглашены"));
+            b.append(&section("Invited"));
             for i in invited {
                 let row = hbox(8);
                 let avatar = adw::Avatar::new(24, Some(&i.invitee_name), true);
@@ -1889,7 +1890,7 @@ impl Ui {
         if conf.can.mute_other && mic {
             let (ui, conn) = (self.clone(), conn.clone());
             item(
-                "Выключить микрофон",
+                "Mute Microphone",
                 false,
                 Box::new(move || ui.host_control(conn.clone(), HostAction::Mute)),
             );
@@ -1897,14 +1898,14 @@ impl Ui {
         if conf.can.request_unmute && !mic && c.kind != "room" {
             let (ui, conn, name) = (self.clone(), conn.clone(), name.clone());
             item(
-                "Попросить включить микрофон",
+                "Ask to Unmute",
                 false,
                 Box::new(move || {
                     let Some(cur) = ui.cur() else { return };
                     let (conn, name) = (conn.clone(), name.clone());
                     ui.gomon_run(
                         async move { cur.api.request_unmute(&cur.call_id, &conn).await },
-                        move |ui, ()| ui.toast(&format!("{name}: попросили включить микрофон")),
+                        move |ui, ()| ui.toast(&format!("{name}: asked to unmute")),
                     );
                 }),
             );
@@ -1912,7 +1913,7 @@ impl Ui {
         if conf.can.lower_other_hand && conf.hand_of(&c.connection_id).is_some() {
             let (ui, conn) = (self.clone(), conn.clone());
             item(
-                "Опустить руку",
+                "Lower Hand",
                 false,
                 Box::new(move || ui.host_control(conn.clone(), HostAction::LowerHand)),
             );
@@ -1924,7 +1925,7 @@ impl Ui {
         {
             let ui = self.clone();
             item(
-                "Сделать соведущим",
+                "Make Co-host",
                 false,
                 Box::new(move || {
                     let Some(cur) = ui.cur() else { return };
@@ -1939,14 +1940,14 @@ impl Ui {
         if !host {
             let (ui, conn, name) = (self.clone(), conn.clone(), name.clone());
             item(
-                "Удалить из звонка",
+                "Remove from Call",
                 true,
                 Box::new(move || ui.confirm_remove(&conn, &name)),
             );
         }
         let menu = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
-            .tooltip_text(format!("Действия: {}", c.display_name))
+            .tooltip_text(format!("Actions: {}", c.display_name))
             .popover(&popover)
             .valign(gtk::Align::Center)
             .build();
@@ -1957,11 +1958,11 @@ impl Ui {
 
     fn confirm_remove(self: &Rc<Self>, connection_id: &str, name: &str) {
         let dialog = adw::AlertDialog::builder()
-            .heading(format!("Удалить {name} из звонка?"))
+            .heading(format!("Remove {name} from the call?"))
             .close_response("cancel")
             .default_response("cancel")
             .build();
-        dialog.add_responses(&[("cancel", "Отмена"), ("remove", "Удалить из звонка")]);
+        dialog.add_responses(&[("cancel", "Cancel"), ("remove", "Remove from Call")]);
         dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
         let (ui, conn) = (self.clone(), connection_id.to_string());
         dialog.connect_response(Some("remove"), move |_, _| {
@@ -1974,7 +1975,7 @@ impl Ui {
         let Some(cur) = self.cur() else { return };
         self.gomon_run(
             async move { cur.api.mute_all(&cur.call_id).await },
-            |ui, n| ui.toast(&format!("Выключено микрофонов: {n}")),
+            |ui, n| ui.toast(&format!("Microphones muted: {n}")),
         );
     }
 
@@ -1999,9 +2000,9 @@ impl Ui {
         let Some(first) = lobby.first() else { return };
         let more = lobby.len() - 1;
         ext.knock_label.set_text(&if more > 0 {
-            format!("{} просится в звонок (+{more})", first.display_name)
+            format!("{} asks to join the call (+{more})", first.display_name)
         } else {
-            format!("{} просится в звонок", first.display_name)
+            format!("{} asks to join the call", first.display_name)
         });
         ext.knock_admit.set_sensitive(!call.locked);
         for a in &lobby {
@@ -2009,8 +2010,8 @@ impl Ui {
             let new = ext.knocked.borrow_mut().insert(a.admission_id.clone());
             if new && !joining && !self.stage.is_open() {
                 let toast = adw::Toast::builder()
-                    .title(format!("{} просится в звонок", a.display_name))
-                    .button_label("Впустить")
+                    .title(format!("{} asks to join the call", a.display_name))
+                    .button_label("Let In")
                     .timeout(15)
                     .build();
                 let (ui, id) = (self.clone(), a.admission_id.clone());
@@ -2067,7 +2068,7 @@ impl Ui {
             );
         }
         if users.is_empty() {
-            list.append(&dim("Никого не нашли"));
+            list.append(&dim("No one found"));
         }
         for u in users {
             let row = hbox(8);
@@ -2079,11 +2080,11 @@ impl Ui {
             row.append(&name);
             if busy.contains(&u.id) {
                 let done = gtk::Image::from_icon_name("object-select-symbolic");
-                done.set_tooltip_text(Some("Уже в звонке или приглашён"));
+                done.set_tooltip_text(Some("Already in the call or invited"));
                 row.append(&done);
             } else {
                 let ui = self.clone();
-                row.append(&button("Пригласить", move || {
+                row.append(&button("Invite", move || {
                     ui.invite(&u.id, &u.display_name)
                 }));
             }
@@ -2102,7 +2103,7 @@ impl Ui {
                     ext.invited.borrow_mut().insert(id);
                     ui.load_invitees(&ext.invite_search.text());
                 }
-                ui.toast(&format!("Приглашение отправлено: {name}"));
+                ui.toast(&format!("Invitation sent: {name}"));
             },
         );
     }
@@ -2115,18 +2116,18 @@ impl Ui {
         let b = &ext.access;
         clear(b);
         if let Some(url) = &call.meet_url {
-            b.append(&section("Ссылка на встречу"));
+            b.append(&section("Meeting Link"));
             let l = label(url);
             l.set_selectable(true);
             b.append(&l);
             let (ui, url) = (self.clone(), url.clone());
-            let copy = button("Скопировать", move || ui.copy_text(&url));
+            let copy = button("Copy", move || ui.copy_text(&url));
             copy.set_halign(gtk::Align::Start);
             b.append(&copy);
         }
-        b.append(&section("Гостевая ссылка"));
+        b.append(&section("Guest Link"));
         b.append(&dim(
-            "Для людей вне организации: действует 24 часа, гости ждут в лобби, пока их не впустят.",
+            "For people outside the organization: valid for 24 hours, and guests wait in the lobby until someone lets them in.",
         ));
         let row = hbox(6);
         match ext.guest.borrow().clone() {
@@ -2135,11 +2136,11 @@ impl Ui {
                 l.set_selectable(true);
                 b.append(&l);
                 let ui = self.clone();
-                row.append(&button("Скопировать", move || {
+                row.append(&button("Copy", move || {
                     ui.copy_text(&url)
                 }));
                 let ui = self.clone();
-                let revoke = button("Отозвать ссылку", move || {
+                let revoke = button("Revoke Link", move || {
                     ui.revoke_guest_link(&id)
                 });
                 revoke.add_css_class("destructive-action");
@@ -2147,7 +2148,7 @@ impl Ui {
             }
             None => {
                 let ui = self.clone();
-                let make = button("Создать гостевую ссылку", move || {
+                let make = button("Create Guest Link", move || {
                     ui.make_guest_link()
                 });
                 make.set_sensitive(call.moderator());
@@ -2156,17 +2157,17 @@ impl Ui {
         }
         b.append(&row);
         if call.moderator() {
-            b.append(&section("Вход"));
+            b.append(&section("Joining"));
             if call.locked {
-                b.append(&dim("Вход закрыт: новые участники не могут войти"));
+                b.append(&dim("Joining is closed: new participants cannot join"));
             }
             let locked = call.locked;
             let ui = self.clone();
             let lock = button(
                 if locked {
-                    "Открыть вход в звонок"
+                    "Open the Call to New Participants"
                 } else {
-                    "Закрыть вход в звонок"
+                    "Close the Call to New Participants"
                 },
                 move || {
                     let Some(cur) = ui.cur() else { return };
@@ -2205,7 +2206,7 @@ impl Ui {
                     ext.guest.replace(None);
                     ui.draw_access(&ext);
                 }
-                ui.toast("Ссылка отозвана");
+                ui.toast("Link revoked");
             },
         );
     }
@@ -2222,12 +2223,12 @@ impl Ui {
         }
         if call.recording.is_some() {
             let dialog = adw::AlertDialog::builder()
-                .heading("Остановить запись?")
-                .body("Запись будет обработана и появится в разделе «Записи» у участников встречи.")
+                .heading("Stop Recording?")
+                .body("The recording will be processed and appear under Recordings for everyone in the meeting.")
                 .close_response("cancel")
                 .default_response("stop")
                 .build();
-            dialog.add_responses(&[("cancel", "Отмена"), ("stop", "Остановить запись")]);
+            dialog.add_responses(&[("cancel", "Cancel"), ("stop", "Stop Recording")]);
             dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
             let ui = self.clone();
             dialog.connect_response(Some("stop"), move |_, _| {
@@ -2244,22 +2245,22 @@ impl Ui {
         let opts = call.recording_options.clone().unwrap_or_default();
         let hint_for = |audio: bool| {
             if audio {
-                "Все участники, в том числе гости и те, кто войдёт позже, увидят индикатор записи. Записываются общий звук и отдельные аудиодорожки участников (для расшифровки), без видео."
+                "Everyone, including guests and people who join later, will see the recording indicator. The mixed audio and each participant's own audio track (for transcription) are recorded, without video."
             } else {
-                "Все участники, в том числе гости и те, кто войдёт позже, увидят индикатор записи. Записываются общее видео и отдельные аудиодорожки участников (для расшифровки)."
+                "Everyone, including guests and people who join later, will see the recording indicator. The shared video and each participant's own audio track (for transcription) are recorded."
             }
         };
         let body = vbox(6);
         let hint = dim(hint_for(false));
         body.append(&hint);
         if call.recording_options.is_some() && !opts.enabled {
-            let l = label("Хранилище записей не настроено на сервере.");
+            let l = label("Recording storage is not set up on the server.");
             l.add_css_class("error");
             body.append(&l);
         }
-        body.append(&section("Что записывать"));
-        let video = gtk::CheckButton::with_label("Видео и звук");
-        let audio = gtk::CheckButton::with_label("Только звук (для ИИ)");
+        body.append(&section("What to Record"));
+        let video = gtk::CheckButton::with_label("Video and audio");
+        let audio = gtk::CheckButton::with_label("Audio only (for AI)");
         audio.set_group(Some(&video));
         video.set_active(true);
         audio.connect_toggled(move |a| hint.set_text(hint_for(a.is_active())));
@@ -2273,15 +2274,15 @@ impl Ui {
             let row = hbox(12);
             let text = vbox(0);
             text.set_hexpand(true);
-            text.append(&label("Сделать саммари"));
+            text.append(&label("Make a Summary"));
             text.append(&dim(
-                "после расшифровки ИИ составит краткое и подробное саммари и пришлёт их в чат встречи",
+                "after transcription, AI writes a short and a detailed summary and posts them in the meeting chat",
             ));
             row.append(&text);
             row.append(&summary);
             body.append(&row);
         }
-        body.append(&section("Срок хранения"));
+        body.append(&section("Keep For"));
         let allowed = if opts.allowed.is_empty() {
             vec!["unlimited".to_string()]
         } else {
@@ -2296,7 +2297,7 @@ impl Ui {
         let mut group: Option<gtk::CheckButton> = None;
         for r in &allowed {
             let text = if *r == opts.default {
-                format!("{} · по умолчанию", retention_label(r))
+                format!("{} · default", retention_label(r))
             } else {
                 retention_label(r).to_string()
             };
@@ -2314,12 +2315,12 @@ impl Ui {
         }
 
         let dialog = adw::AlertDialog::builder()
-            .heading("Начать запись встречи?")
+            .heading("Start Recording the Meeting?")
             .extra_child(&body)
             .close_response("cancel")
             .default_response("start")
             .build();
-        dialog.add_responses(&[("cancel", "Отмена"), ("start", "Начать запись")]);
+        dialog.add_responses(&[("cancel", "Cancel"), ("start", "Start Recording")]);
         dialog.set_response_appearance("start", adw::ResponseAppearance::Suggested);
         dialog.set_response_enabled("start", call.recording_options.is_none() || opts.enabled);
         let ui = self.clone();
@@ -2353,10 +2354,10 @@ impl Ui {
         let prev = ext.rec_seen.replace(Some(id.clone()));
         match (prev, id) {
             (None, Some(_)) => {
-                self.toast(&format!("Эта встреча записывается (запись начал(а) {by})"))
+                self.toast(&format!("This meeting is being recorded (started by {by})"))
             }
             (Some(prev), Some(id)) if prev.as_ref() != Some(&id) => {
-                self.toast(&format!("{by} начал(а) запись встречи"))
+                self.toast(&format!("{by} started recording the meeting"))
             }
             (Some(Some(prev)), None) => {
                 let Some(cur) = ext.cur() else { return };
@@ -2395,11 +2396,11 @@ impl Ui {
             None => "● REC".to_string(),
         });
         let tip = if rec.starting() {
-            "Запись запускается".to_string()
+            "Recording is starting".to_string()
         } else if rec.stopping() {
-            "Запись останавливается".to_string()
+            "Recording is stopping".to_string()
         } else {
-            format!("Идёт запись, начал(а) {}", rec.by)
+            format!("Recording, started by {}", rec.by)
         };
         ext.rec.set_tooltip_text(Some(&tip));
         ext.rec
@@ -2415,7 +2416,7 @@ impl Ui {
         let info = &ext.phone_info;
         clear(info);
         if let Some(d) = sip.dial_in.as_ref().filter(|d| !d.numbers.is_empty()) {
-            info.append(&section("Подключиться по телефону"));
+            info.append(&section("Join by Phone"));
             let mut text = d.numbers.join(", ");
             if let Some(pin) = &d.pin {
                 text.push_str(&format!("   PIN {pin}"));
@@ -2425,26 +2426,26 @@ impl Ui {
             l.set_selectable(true);
             info.append(&l);
             info.append(&dim(
-                "Сотрудники с известным номером попадают в звонок автоматически.",
+                "Colleagues with a known number join the call automatically.",
             ));
             // `dialInText`: what a partner needs, ready to paste.
             let mut share = format!(
-                "Подключиться к звонку «{}» по телефону: {}",
+                "Join the call “{}” by phone: {}",
                 if call.title.is_empty() {
-                    "Звонок"
+                    "Call"
                 } else {
                     &call.title
                 },
                 d.numbers.join(", ")
             );
             if let Some(pin) = &d.pin {
-                share.push_str(&format!(", после ответа введите PIN {pin} и #"));
+                share.push_str(&format!(", then after it answers enter PIN {pin} and #"));
             }
             if let Some(url) = &call.meet_url {
-                share.push_str(&format!("\nСсылка на встречу: {url}"));
+                share.push_str(&format!("\nMeeting link: {url}"));
             }
             let ui = self.clone();
-            let copy = button("Скопировать для партнёра", move || ui.copy_text(&share));
+            let copy = button("Copy for a Partner", move || ui.copy_text(&share));
             copy.set_halign(gtk::Align::Start);
             info.append(&copy);
         }
@@ -2456,7 +2457,7 @@ impl Ui {
         let active: Vec<_> = sip.legs.iter().filter(|l| !l.terminal).collect();
         let recent: Vec<_> = sip.legs.iter().filter(|l| l.terminal).take(6).collect();
         if active.is_empty() && recent.is_empty() {
-            legs.append(&dim("Пока никто не подключён по телефону."));
+            legs.append(&dim("No one has joined by phone yet."));
         }
         let me = ext
             .cur()
@@ -2466,7 +2467,7 @@ impl Ui {
             legs.append(&self.leg_row(l, call.moderator(), me.as_deref()));
         }
         if !recent.is_empty() {
-            legs.append(&section("Недавние"));
+            legs.append(&section("Recent"));
             for l in recent {
                 legs.append(&self.leg_row(l, call.moderator(), me.as_deref()));
             }
@@ -2494,7 +2495,7 @@ impl Ui {
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "DTMF tone failed");
-                    ui.toast(&format!("Не удалось отправить тон: {}", human_error(&e)))
+                    ui.toast(&format!("Could not send the tone: {}", human_error(&e)))
                 }
             },
         );
@@ -2537,9 +2538,9 @@ impl Ui {
         let mut sub = format!(
             "{} · {number}",
             if l.direction == "inbound" {
-                "позвонил сам"
+                "called in"
             } else {
-                "исходящий"
+                "outgoing"
             }
         );
         if let Some(s) = l.sip_status {
@@ -2548,7 +2549,7 @@ impl Ui {
         row.append(&dim(&sub));
         if l.state == "UNKNOWN_OUTCOME" {
             row.append(&dim(
-                "Нет подтверждения от телефонной сети — сверяем. Это не значит, что звонок состоялся.",
+                "No confirmation from the phone network yet, still checking. This does not mean the call went through.",
             ));
         }
         let mine = moderator || (l.requested_by.is_some() && l.requested_by.as_deref() == me);
@@ -2562,13 +2563,13 @@ impl Ui {
             acts.append(&b);
         };
         if mine && (l.in_flight() || l.state == "UNKNOWN_OUTCOME") {
-            act("Отменить", "cancel", false);
+            act("Cancel", "cancel", false);
         }
         if mine && matches!(l.state.as_str(), "ANSWERED" | "CONNECTING") {
-            act("Положить трубку", "hangup", true);
+            act("Hang Up", "hangup", true);
         }
         if mine && l.direction == "outbound" && (l.terminal || l.state == "UNKNOWN_OUTCOME") {
-            act("Повторить", "redial", false);
+            act("Retry", "redial", false);
         }
         if acts.first_child().is_some() {
             row.append(&acts);
@@ -2624,7 +2625,7 @@ impl Ui {
         let list = &ext.phone_dir;
         clear(list);
         if dir.employees.is_empty() && dir.partners.is_empty() {
-            list.append(&dim("Никого с телефоном не нашли"));
+            list.append(&dim("No one with a phone number found"));
         }
         let row = |name: &str, sub: &str, target: DialTarget| {
             let r = hbox(8);
@@ -2634,7 +2635,7 @@ impl Ui {
             text.append(&dim(sub));
             r.append(&text);
             let call = gtk::Button::from_icon_name("call-start-symbolic");
-            call.set_tooltip_text(Some(&format!("Позвонить: {name}")));
+            call.set_tooltip_text(Some(&format!("Call {name}")));
             call.add_css_class("circular");
             call.add_css_class("success");
             call.set_valign(gtk::Align::Center);
@@ -2653,7 +2654,7 @@ impl Ui {
         for e in &dir.employees {
             row(
                 &e.display_name,
-                &with_label(format!("Сотрудник · {}", e.number), &e.label),
+                &with_label(format!("Colleague · {}", e.number), &e.label),
                 DialTarget::Employee(e.id.clone()),
             );
         }
@@ -2691,26 +2692,26 @@ impl Ui {
             }
             ServerMsg::Muted { by, all } => {
                 let by = if by.is_empty() {
-                    "Ведущий".into()
+                    "Host".into()
                 } else {
                     by
                 };
                 self.toast(&if all {
-                    format!("{by} выключил(а) микрофоны всем")
+                    format!("{by} muted everyone")
                 } else {
-                    format!("{by} выключил(а) ваш микрофон")
+                    format!("{by} muted your microphone")
                 });
             }
             ServerMsg::UnmuteRequest { by, .. } => {
                 // Only a request: unmuting stays the user's own decision.
                 let by = if by.is_empty() {
-                    "Ведущий".into()
+                    "Host".into()
                 } else {
                     by
                 };
                 let toast = adw::Toast::builder()
-                    .title(format!("{by} просит включить микрофон"))
-                    .button_label("Включить")
+                    .title(format!("{by} asks you to unmute"))
+                    .button_label("Unmute")
                     .timeout(15)
                     .build();
                 let ui = self.clone();
@@ -2735,15 +2736,15 @@ impl Ui {
             return;
         }
         let dialog = adw::AlertDialog::builder()
-            .heading("Выйти из звонка?")
-            .body("Можно выйти самому, и звонок продолжится, или завершить его у всех участников.")
+            .heading("Leave the Call?")
+            .body("You can leave and the call goes on, or end it for everyone.")
             .close_response("cancel")
             .default_response("leave")
             .build();
         dialog.add_responses(&[
-            ("cancel", "Отмена"),
-            ("end", "Завершить для всех"),
-            ("leave", "Выйти"),
+            ("cancel", "Cancel"),
+            ("end", "End for Everyone"),
+            ("leave", "Leave"),
         ]);
         dialog.set_response_appearance("end", adw::ResponseAppearance::Destructive);
         dialog.set_response_appearance("leave", adw::ResponseAppearance::Suggested);
@@ -2759,12 +2760,12 @@ impl Ui {
     /// «Завершить звонок для всех?» — then ends it.
     pub(super) fn confirm_end_for_all(self: &Rc<Self>) {
         let dialog = adw::AlertDialog::builder()
-            .heading("Завершить звонок для всех?")
-            .body("Звонок закончится у всех участников.")
+            .heading("End the Call for Everyone?")
+            .body("The call will end for everyone.")
             .close_response("cancel")
             .default_response("cancel")
             .build();
-        dialog.add_responses(&[("cancel", "Отмена"), ("end", "Завершить для всех")]);
+        dialog.add_responses(&[("cancel", "Cancel"), ("end", "End for Everyone")]);
         dialog.set_response_appearance("end", adw::ResponseAppearance::Destructive);
         let ui = self.clone();
         dialog.connect_response(Some("end"), move |_, _| {
@@ -2787,27 +2788,27 @@ mod tests {
     }
 
     #[test]
-    fn errors_are_russian_by_code_unless_already_russian() {
+    fn errors_are_english_by_code_unless_already_russian() {
         assert_eq!(
             human("forbidden", "nope"),
-            "Недостаточно прав для этого действия."
+            "You do not have permission to do this."
         );
         assert_eq!(human("whatever", "Уже идёт"), "Уже идёт");
-        assert_eq!(human("weird", ""), "Что-то пошло не так.");
+        assert_eq!(human("weird", ""), "Something went wrong.");
         assert_eq!(human("weird", "raw"), "raw");
         assert_eq!(
             chat_error(&media("too_large"), 5 << 20),
-            "Файл больше допустимого размера (5.0 МБ)."
+            "The file is larger than allowed (5.0 MB)."
         );
         assert_eq!(
             chat_error(&media("executable"), 0),
-            "Исполняемые файлы и скрипты отправлять нельзя."
+            "Programs and scripts cannot be sent."
         );
         assert_eq!(
             sip_error(&media("sip_lines_busy")),
-            "Все телефонные линии заняты."
+            "All phone lines are busy."
         );
-        assert_eq!(ended_text("REMOVED"), "Вас удалили из звонка");
+        assert_eq!(ended_text("REMOVED"), "You were removed from the call");
     }
 
     #[test]
@@ -2821,16 +2822,16 @@ mod tests {
 
     #[test]
     fn sizes_and_clock() {
-        assert_eq!(fmt_size(512), "512 Б");
-        assert_eq!(fmt_size(2048), "2 КБ");
-        assert_eq!(fmt_size(12 << 20), "12 МБ");
+        assert_eq!(fmt_size(512), "512 B");
+        assert_eq!(fmt_size(2048), "2 KB");
+        assert_eq!(fmt_size(12 << 20), "12 MB");
         assert_eq!(fmt_clock(83), "1:23");
         assert_eq!(fmt_clock(3723), "1:02:03");
     }
 
     #[test]
     fn recording_outcome_is_honest() {
-        assert!(rec_outcome("READY", None).contains("сохранена"));
+        assert!(rec_outcome("READY", None).contains("saved"));
         assert!(rec_outcome("FAILED", Some("egress died")).ends_with("egress died"));
     }
 }

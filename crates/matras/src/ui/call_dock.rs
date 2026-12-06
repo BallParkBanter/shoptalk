@@ -103,7 +103,7 @@ impl CallDock {
         // alone would be a very small target for the most likely click here.
         let summary = gtk::Button::builder()
             .child(&summary_box)
-            .tooltip_text("К звонку")
+            .tooltip_text("Go to Call")
             .hexpand(true)
             .build();
         summary.add_css_class("flat");
@@ -119,7 +119,7 @@ impl CallDock {
             .build();
         let people = gtk::MenuButton::builder()
             .icon_name("system-users-symbolic")
-            .tooltip_text("Кто в звонке")
+            .tooltip_text("Who Is in the Call")
             .popover(
                 &gtk::Popover::builder()
                     .child(
@@ -142,7 +142,7 @@ impl CallDock {
             .spacing(2)
             .build();
         // The big view: every camera as a tile, a spotlight for the screen.
-        let expand = icon_button("view-fullscreen-symbolic", "Развернуть звонок", on_expand);
+        let expand = icon_button("view-fullscreen-symbolic", "Expand Call", on_expand);
         expand.set_valign(gtk::Align::Center);
         summary_row.append(&summary);
         summary_row.append(&expand);
@@ -153,10 +153,10 @@ impl CallDock {
             .spacing(2)
             .build();
 
-        let mute = icon_button("microphone-disabled-symbolic", "Включить микрофон", on_mute);
-        let screen = icon_button("video-display-symbolic", "Показать экран", on_screen);
-        let camera = icon_button("camera-web-symbolic", "Включить камеру", on_camera);
-        let hand = icon_button(HAND_ICON_NAME, "Поднять руку", on_hand);
+        let mute = icon_button("microphone-disabled-symbolic", "Unmute Microphone", on_mute);
+        let screen = icon_button("video-display-symbolic", "Share Screen", on_screen);
+        let camera = icon_button("camera-web-symbolic", "Turn On Camera", on_camera);
+        let hand = icon_button(HAND_ICON_NAME, "Raise Hand", on_hand);
 
         // Without the video feature there is nothing behind these two; a
         // control that can never work is not drawn rather than drawn disabled.
@@ -186,7 +186,7 @@ impl CallDock {
         }
         let react = gtk::MenuButton::builder()
             .icon_name("face-smile-symbolic")
-            .tooltip_text("Реакция")
+            .tooltip_text("Reaction")
             .popover(&gtk::Popover::builder().child(&reactions).build())
             .build();
         react.add_css_class("flat");
@@ -201,7 +201,7 @@ impl CallDock {
         let on_host_all = Rc::new(on_host_all);
         let mute_others = icon_button(
             "microphone-disabled-symbolic",
-            "Выключить микрофоны всем",
+            "Mute Everyone",
             {
                 let on_host = on_host_all.clone();
                 move || on_host(HostAction::MuteOthers)
@@ -211,7 +211,7 @@ impl CallDock {
         // Ending for everyone is asked on hang-up, as in the web client.
         controls.append(&mute_others);
 
-        let leave = icon_button("call-stop-symbolic", "Выйти из звонка", on_leave);
+        let leave = icon_button("call-stop-symbolic", "Leave Call", on_leave);
         leave.add_css_class("destructive-action");
         leave.set_halign(gtk::Align::End);
         leave.set_hexpand(true);
@@ -261,24 +261,24 @@ impl CallDock {
 
     /// Populates the dock with deterministic controls for issue screenshots.
     pub fn show_demo_preview(&self, hand_raised: bool) {
-        self.title.set_text("Sara Okafor говорит");
-        self.subtitle.set_text("Development · 3 участника");
+        self.title.set_text("Sara Okafor is speaking");
+        self.subtitle.set_text("Development · 3 participants");
         set_state(
             &self.mute,
             true,
-            ("audio-input-microphone-symbolic", "Выключить микрофон"),
+            ("audio-input-microphone-symbolic", "Mute Microphone"),
             CALL_ACTIVE_CONTROL_CLASS,
         );
         set_state(
             &self.screen,
             true,
-            ("video-display-symbolic", "Остановить показ экрана"),
+            ("video-display-symbolic", "Stop Sharing Screen"),
             CALL_ACTIVE_CONTROL_CLASS,
         );
         set_state(
             &self.camera,
             true,
-            ("camera-web-symbolic", "Выключить камеру"),
+            ("camera-web-symbolic", "Turn Off Camera"),
             CALL_ACTIVE_CONTROL_CLASS,
         );
         let (icon, tooltip, flat) = hand_button_appearance(hand_raised);
@@ -321,13 +321,13 @@ impl CallDock {
                     peer.picture().as_deref().unwrap_or_default(),
                     &peer.name,
                 );
-                self.title.set_text(&format!("{} говорит", peer.name));
+                self.title.set_text(&format!("{} is speaking", peer.name));
             }
             None => {
                 self.avatar.set_show_initials(false);
                 self.avatar.set_custom_image(None::<&gtk::gdk::Paintable>);
                 self.avatar.set_icon_name(Some("audio-headphones-symbolic"));
-                self.title.set_text("В звонке");
+                self.title.set_text("In Call");
             }
         }
 
@@ -336,17 +336,17 @@ impl CallDock {
             .map(|c| st.channel_title(c))
             .unwrap_or_else(|| "a channel".to_string());
         let subtitle = if call.reconnecting {
-            format!("{channel} · Переподключение…")
+            format!("{channel} · Reconnecting…")
         } else {
             let sharing = if call.people.iter().any(|p| p.screen) {
-                " · показ экрана"
+                " · sharing screen"
             } else {
                 ""
             };
             format!(
                 "{channel} · {} {}{sharing}",
                 call.people.len() + 1,
-                super::plural_ru(call.people.len() + 1, "участник", "участника", "участников")
+                super::participants_word(call.people.len() + 1)
             )
         };
         self.subtitle.set_text(&subtitle);
@@ -359,9 +359,9 @@ impl CallDock {
             &self.mute,
             !call.muted,
             if call.muted {
-                ("microphone-disabled-symbolic", "Включить микрофон")
+                ("microphone-disabled-symbolic", "Unmute Microphone")
             } else {
-                ("audio-input-microphone-symbolic", "Выключить микрофон")
+                ("audio-input-microphone-symbolic", "Mute Microphone")
             },
             CALL_ACTIVE_CONTROL_CLASS,
         );
@@ -371,9 +371,9 @@ impl CallDock {
             (
                 "video-display-symbolic",
                 if call.screen.is_some() {
-                    "Остановить показ экрана"
+                    "Stop Sharing Screen"
                 } else {
-                    "Показать экран"
+                    "Share Screen"
                 },
             ),
             CALL_ACTIVE_CONTROL_CLASS,
@@ -384,9 +384,9 @@ impl CallDock {
             (
                 "camera-web-symbolic",
                 if call.camera.is_some() {
-                    "Выключить камеру"
+                    "Turn Off Camera"
                 } else {
-                    "Включить камеру"
+                    "Turn On Camera"
                 },
             ),
             CALL_ACTIVE_CONTROL_CLASS,
@@ -455,7 +455,7 @@ impl CallDock {
         let me = st.display_name(&st.me);
         let mine = crate::state::CallPeer {
             connection_id: call.session.connection_id().to_string(),
-            name: format!("{me} (вы)"),
+            name: format!("{me} (you)"),
             user_id: Some(st.me.id.clone()),
             avatar: None,
             muted: call.muted,
@@ -487,29 +487,29 @@ impl CallDock {
             // A raised hand is a request and outranks the rest.
             if let Some(place) = call.hands.iter().position(|id| id == &peer.connection_id) {
                 let hand = gtk::Label::new(Some(&format!("✋{}", place + 1)));
-                hand.set_tooltip_text(Some("Хочет говорить"));
+                hand.set_tooltip_text(Some("Wants to speak"));
                 row.append(&hand);
             }
             if peer.screen {
                 let sharing = gtk::Image::from_icon_name("video-display-symbolic");
                 sharing.add_css_class("accent");
-                sharing.set_tooltip_text(Some("Показывает экран"));
+                sharing.set_tooltip_text(Some("Sharing screen"));
                 row.append(&sharing);
             }
             if peer.camera {
                 let camera = gtk::Image::from_icon_name("camera-web-symbolic");
-                camera.set_tooltip_text(Some("Камера включена"));
+                camera.set_tooltip_text(Some("Camera on"));
                 row.append(&camera);
             }
             if talking == Some(&peer.connection_id) {
                 let speaking = gtk::Image::from_icon_name("audio-input-microphone-symbolic");
                 speaking.add_css_class("success");
-                speaking.set_tooltip_text(Some("Говорит"));
+                speaking.set_tooltip_text(Some("Speaking"));
                 row.append(&speaking);
             } else if peer.muted {
                 let muted = gtk::Image::from_icon_name("microphone-disabled-symbolic");
                 muted.add_css_class("dim-label");
-                muted.set_tooltip_text(Some("Микрофон выключен"));
+                muted.set_tooltip_text(Some("Microphone off"));
                 row.append(&muted);
             }
 
@@ -520,24 +520,24 @@ impl CallDock {
                 if call.can.mute_other && !peer.muted {
                     controls.push((
                         "microphone-disabled-symbolic",
-                        "Выключить микрофон",
+                        "Mute Microphone",
                         HostAction::Mute,
                     ));
                 }
                 if call.can.request_unmute && peer.muted {
                     controls.push((
                         "audio-input-microphone-symbolic",
-                        "Попросить включить микрофон",
+                        "Ask to Unmute",
                         HostAction::RequestUnmute,
                     ));
                 }
                 if call.can.lower_other_hand && call.hands.contains(&peer.connection_id) {
-                    controls.push((HAND_ICON_NAME, "Опустить руку", HostAction::LowerHand));
+                    controls.push((HAND_ICON_NAME, "Lower Hand", HostAction::LowerHand));
                 }
                 if call.host {
                     controls.push((
                         "list-remove-symbolic",
-                        "Удалить из звонка",
+                        "Remove from Call",
                         HostAction::Remove,
                     ));
                 }
@@ -602,9 +602,9 @@ fn hand_button_appearance(raised: bool) -> (&'static str, &'static str, bool) {
     (
         HAND_ICON_NAME,
         if raised {
-            "Опустить руку"
+            "Lower Hand"
         } else {
-            "Поднять руку"
+            "Raise Hand"
         },
         !raised,
     )
@@ -618,7 +618,7 @@ mod hand_button_tests {
     fn raised_hand_uses_the_hand_icon_and_a_visible_active_button() {
         assert_eq!(
             hand_button_appearance(true),
-            ("hand-openyay-symbolic", "Опустить руку", false)
+            ("hand-openyay-symbolic", "Lower Hand", false)
         );
     }
 
@@ -626,7 +626,7 @@ mod hand_button_tests {
     fn lowered_hand_keeps_the_flat_raise_action() {
         assert_eq!(
             hand_button_appearance(false),
-            ("hand-openyay-symbolic", "Поднять руку", true)
+            ("hand-openyay-symbolic", "Raise Hand", true)
         );
     }
 }

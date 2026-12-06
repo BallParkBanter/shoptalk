@@ -786,9 +786,9 @@ fn call_card(post: &Post, actions: &MessageActions) -> gtk::Widget {
     });
     let title = gtk::Label::builder()
         .label(if live {
-            "Идёт звонок"
+            "Call in progress"
         } else {
-            "Звонок завершён"
+            "Call ended"
         })
         .xalign(0.0)
         .build();
@@ -807,7 +807,7 @@ fn call_card(post: &Post, actions: &MessageActions) -> gtk::Widget {
         let n = call.participants as usize;
         let count = format!(
             "{n} {}",
-            super::plural_ru(n, "участник", "участника", "участников")
+            super::participants_word(n)
         );
         Some(if call.participant_names.is_empty() {
             count
@@ -815,7 +815,7 @@ fn call_card(post: &Post, actions: &MessageActions) -> gtk::Widget {
             format!("{count}: {}", call.participant_names)
         })
     } else if !live && !call.missed.is_empty() {
-        Some(format!("Не присоединились: {}", call.missed.join(", ")))
+        Some(format!("Did not join: {}", call.missed.join(", ")))
     } else {
         None
     };
@@ -842,7 +842,7 @@ fn call_card(post: &Post, actions: &MessageActions) -> gtk::Widget {
 
     let buttons = gtk::Box::builder().spacing(8).margin_top(4).build();
     if live && !call.call_id.is_empty() {
-        let join = gtk::Button::builder().label("Присоединиться").build();
+        let join = gtk::Button::builder().label("Join").build();
         join.add_css_class("suggested-action");
         join.add_css_class("pill");
         join.connect_clicked({
@@ -853,7 +853,7 @@ fn call_card(post: &Post, actions: &MessageActions) -> gtk::Widget {
         buttons.append(&join);
     }
     if let Some(url) = call.recording_url {
-        let recording = gtk::Button::builder().label("Запись").build();
+        let recording = gtk::Button::builder().label("Recording").build();
         recording.add_css_class("pill");
         recording.connect_clicked(move |button| {
             gtk::UriLauncher::new(&url).launch(

@@ -215,20 +215,11 @@ mod inbox_navigation_tests {
 #[cfg(test)]
 mod plural_tests {
     #[test]
-    fn russian_plural_forms() {
-        let f = |n| super::plural_ru(n, "участник", "участника", "участников");
+    fn participant_plural() {
+        let f = super::participants_word;
         assert_eq!(
-            [f(1), f(2), f(5), f(11), f(12), f(21), f(22), f(25)],
-            [
-                "участник",
-                "участника",
-                "участников",
-                "участников",
-                "участников",
-                "участник",
-                "участника",
-                "участников"
-            ]
+            [f(0), f(1), f(2), f(11), f(21)],
+            ["participants", "participant", "participants", "participants", "participants"]
         );
     }
 }
@@ -572,12 +563,12 @@ const COMPLETIONS: usize = 8;
 
 /// How many messages to pull when a channel is first opened.
 const INITIAL_POSTS: u32 = 60;
-/// The Russian plural: 1 участник, 2 участника, 5 участников.
-fn plural_ru<'a>(n: usize, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
-    match (n % 10, n % 100) {
-        (1, r) if r != 11 => one,
-        (2..=4, r) if !(12..=14).contains(&r) => few,
-        _ => many,
+/// "participant" or "participants", for "3 participants".
+fn participants_word(n: usize) -> &'static str {
+    if n == 1 {
+        "participant"
+    } else {
+        "participants"
     }
 }
 
@@ -1134,7 +1125,7 @@ fn demo_notify(ui: &Rc<Ui>) {
             };
             (user.id.clone(), st.display_name(user), channel.id.clone())
         };
-        let (title, body) = notify::heading("D", &name, &name, "Тестовое уведомление");
+        let (title, body) = notify::heading("D", &name, &name, "Test notification");
         let icon = notify::avatar_icon(&ui.avatars, &user_id);
         tracing::debug!(%name, has_icon = icon.is_some(), "demo notification");
         if let Some(app) = ui.window.application() {
@@ -5812,7 +5803,7 @@ impl Ui {
         let st = self.state.borrow();
         let available = st.gomon && st.current_channel.is_some();
         let reason = if !st.gomon {
-            Some("Звонки на этом сервере не включены")
+            Some("Calls are not enabled on this server")
         } else {
             None
         };

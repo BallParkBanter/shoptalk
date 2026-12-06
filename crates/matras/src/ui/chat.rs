@@ -523,7 +523,7 @@ impl ChatView {
         // belongs — the header button is for starting one.
         let call_banner = adw::Banner::builder()
             .use_markup(false)
-            .button_label("Присоединиться")
+            .button_label("Join")
             .revealed(false)
             .css_classes(["call-banner"])
             .build();
@@ -1276,11 +1276,11 @@ impl ChatView {
         });
         self.call_button
             .set_tooltip_text(Some(match (in_call, ongoing) {
-                (true, _) => "Выйти из звонка",
+                (true, _) => "Leave Call",
                 // A call is running here and we are outside it: the button
                 // joins, which is not something an icon alone ever says.
-                (false, true) => "Присоединиться к звонку",
-                (false, false) => "Начать звонок",
+                (false, true) => "Join Call",
+                (false, false) => "Start Call",
             }));
         set_active(&self.call_button, in_call, "destructive-action");
         if in_call {
@@ -1299,10 +1299,10 @@ impl ChatView {
         match participants {
             Some(n) => {
                 self.call_banner.set_title(&match n {
-                    0 => "Звонок начинается".to_string(),
+                    0 => "Call starting".to_string(),
                     n => format!(
-                        "В звонке {n} {}",
-                        super::plural_ru(n, "участник", "участника", "участников")
+                        "{n} {} in the call",
+                        super::participants_word(n)
                     ),
                 });
                 self.call_banner.set_revealed(true);
