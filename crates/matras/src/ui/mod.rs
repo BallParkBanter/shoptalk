@@ -1590,6 +1590,25 @@ fn build_session_ui(
     }
     bin.add_breakpoint(panel_breakpoint);
 
+    // Below this the chat header cannot fit the channel name next to the
+    // inbox, call and menu buttons (a 360 px phone left "De…"), so the first
+    // two move into the channel menu.
+    const COMPACT_HEADER_MAX_WIDTH: f64 = 400.0;
+    let header_breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        COMPACT_HEADER_MAX_WIDTH,
+        adw::LengthUnit::Sp,
+    ));
+    header_breakpoint.connect_apply({
+        let chat = ui.chat.clone();
+        move |_| chat.set_compact_header(true)
+    });
+    header_breakpoint.connect_unapply({
+        let chat = ui.chat.clone();
+        move |_| chat.set_compact_header(false)
+    });
+    bin.add_breakpoint(header_breakpoint);
+
     // The dock lives in the sidebar, except when the sidebar is a page you have
     // navigated away from — then it belongs under the conversation.
     split.connect_collapsed_notify({

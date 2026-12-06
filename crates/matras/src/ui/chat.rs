@@ -143,6 +143,14 @@ pub struct ChatView {
     entry: gtk::TextView,
     call_button: gtk::Button,
     inbox_button: gtk::Button,
+    /// Set below the phone breakpoint: the inbox and call buttons leave the
+    /// header for the channel menu, so the channel name keeps its room.
+    compact_header: Cell<bool>,
+    /// Whether the inbox entry belongs in this header at all (see
+    /// `set_inbox_button_visible`), independent of where it is drawn.
+    inbox_wanted: Cell<bool>,
+    /// The channel menu's first section: the header buttons, while compact.
+    header_section: gtk::gio::Menu,
     complete: Rc<super::autocomplete::Autocomplete>,
     /// The priority chosen for the next message, as a stateful action.
     priority_action: gtk::gio::SimpleAction,
@@ -472,6 +480,39 @@ impl ChatView {
             .build();
         channel_button.add_css_class("flat");
         channel_button.insert_action_group("agent", Some(&agent_actions));
+
+        // On a phone the header buttons move into the channel menu (see
+        // `set_compact_header`). Their menu entries just click the buttons,
+        // so both places run the same code, and the call entry is enabled
+        // exactly when the button is.
+        let header_actions = gtk::gio::SimpleActionGroup::new();
+        let inbox_action = gtk::gio::SimpleAction::new("inbox", None);
+        inbox_action.connect_activate({
+            let button = inbox_button.downgrade();
+            move |_, _| {
+                if let Some(button) = button.upgrade() {
+                    button.emit_clicked();
+                }
+            }
+        });
+        header_actions.add_action(&inbox_action);
+        let call_action = gtk::gio::SimpleAction::new("call", None);
+        call_action.connect_activate({
+            let button = call_button.downgrade();
+            move |_, _| {
+                if let Some(button) = button.upgrade() {
+                    button.emit_clicked();
+                }
+            }
+        });
+        call_button
+            .bind_property("sensitive", &call_action, "enabled")
+            .sync_create()
+            .build();
+        header_actions.add_action(&call_action);
+        channel_button.insert_action_group("header", Some(&header_actions));
+        let header_section = gtk::gio::Menu::new();
+        channel_menu.insert_section(0, None, &header_section);
 
         header.pack_end(&channel_button);
         header.pack_end(&call_button);
@@ -959,6 +1000,9 @@ impl ChatView {
             entry,
             call_button,
             inbox_button,
+            compact_header: Cell::new(false),
+            inbox_wanted: Cell::new(false),
+            header_section,
             inbox_badge,
             call_banner,
             stack,
@@ -1219,6 +1263,7 @@ impl ChatView {
         if let Some(reason) = reason {
             self.call_button.set_tooltip_text(Some(reason));
         }
+        self.sync_header_buttons();
     }
 
     /// Reflects our own membership. Everything you can *do* inside a call is
@@ -1247,6 +1292,7 @@ impl ChatView {
         }
         self.call_banner
             .set_button_label((!in_call).then_some("Join"));
+        self.sync_header_buttons();
     }
 
     pub fn set_call_in_progress(&self, participants: Option<usize>) {
@@ -1273,10 +1319,46 @@ impl ChatView {
         } else {
             "Mentions and Threads".to_string()
         }));
+        self.sync_header_buttons();
     }
 
     pub fn set_inbox_button_visible(&self, visible: bool) {
-        self.inbox_button.set_visible(visible);
+        self.inbox_wanted.set(visible);
+        self.sync_header_buttons();
+    }
+
+    /// Below the phone breakpoint the header has room for the back button,
+    /// the channel name and one menu, so the inbox and call buttons become
+    /// the first entries of the channel menu instead.
+    pub fn set_compact_header(&self, compact: bool) {
+        if self.compact_header.replace(compact) != compact {
+            self.sync_header_buttons();
+        }
+    }
+
+    fn sync_header_buttons(&self) {
+        let compact = self.compact_header.get();
+        let inbox = self.inbox_wanted.get();
+        self.inbox_button.set_visible(inbox && !compact);
+        self.call_button.set_visible(!compact);
+        self.header_section.remove_all();
+        if !compact {
+            return;
+        }
+        if inbox {
+            let label = match self.inbox_badge.get_visible() {
+                true => format!("Mentions and Threads ({})", self.inbox_badge.text()),
+                false => "Mentions and Threads".to_string(),
+            };
+            self.header_section
+                .append(Some(&label), Some("header.inbox"));
+        }
+        let call = self
+            .call_button
+            .tooltip_text()
+            .map(|t| t.to_string())
+            .unwrap_or_else(|| "Start or Join Call".to_string());
+        self.header_section.append(Some(&call), Some("header.call"));
     }
 
     /// Scrolls the feed so a particular message is in view and briefly
