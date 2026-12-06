@@ -1126,12 +1126,24 @@ impl ChatView {
                 (view, false)
             }
         };
+        // The lists kept for later are hidden, not just off the stack's
+        // page: a hidden widget's style is never recomputed, while a page that
+        // is merely not shown is restyled with the rest of the window (the
+        // composer padding is a window-wide style, rewritten as it grows).
+        // Kept lists cost each layout about as much as the one on screen.
+        view.scroller.set_visible(true);
         self.feed_stack.set_visible_child(&view.scroller);
+        for other in feeds.iter() {
+            other.scroller.set_visible(false);
+        }
         set_scrolled_up(&self.feed_parts.bottom, &view.scroller.vadjustment());
         feeds.insert(0, view.clone());
         while feeds.len() > FEED_VIEWS {
             if let Some(old) = feeds.pop() {
-                self.feed_stack.remove(&old.scroller);
+                // Tearing down a list of sixty rows takes a few frames' worth
+                // of time; the channel being opened goes on screen first.
+                let stack = self.feed_stack.clone();
+                glib::idle_add_local_once(move || stack.remove(&old.scroller));
             }
         }
         *self.feed.borrow_mut() = Some(view);
