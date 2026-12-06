@@ -99,7 +99,9 @@ struct Recorder {
 
 fn record(window: &adw::ApplicationWindow) -> Rc<Recorder> {
     let rec = Rc::new(Recorder::default());
-    let clock = window.frame_clock().expect("a presented window has a frame clock");
+    let clock = window
+        .frame_clock()
+        .expect("a presented window has a frame clock");
     clock.connect_before_paint({
         let rec = rec.clone();
         move |_| rec.current.set(Some((Instant::now(), None, None)))
@@ -185,7 +187,11 @@ async fn measure(rec: &Recorder, step: &str, detail: &str, action: impl FnOnce()
     let (rows1, row_t1) = rows();
     let first = frames.first().map(|f| ms(f.end - t0));
     let settle_ms = frames.last().map(|f| ms(f.end - t0));
-    let worst = frames.iter().map(|f| f.end - f.start).max().unwrap_or_default();
+    let worst = frames
+        .iter()
+        .map(|f| f.end - f.start)
+        .max()
+        .unwrap_or_default();
     let layout: Duration = frames.iter().map(|f| f.layout - f.start).sum();
     let paint: Duration = frames.iter().map(|f| f.paint - f.layout).sum();
     report(
@@ -202,6 +208,8 @@ async fn measure(rec: &Recorder, step: &str, detail: &str, action: impl FnOnce()
             "paint_ms": ms(paint),
             "rows": rows1 - rows0,
             "rows_ms": ms(row_t1 - row_t0),
+            // When each frame started, from the action (ms).
+            "at": frames.iter().map(|f| ms(f.start - t0).round()).collect::<Vec<_>>(),
         }),
     );
     cpu
@@ -259,7 +267,13 @@ pub fn start(ui: Rc<Ui>) {
         );
         // Let pictures, unread counts and the websocket land.
         sleep(3000).await;
-        let _ = settle(&rec, Instant::now(), Duration::from_millis(600), Duration::from_secs(8)).await;
+        let _ = settle(
+            &rec,
+            Instant::now(),
+            Duration::from_millis(600),
+            Duration::from_secs(8),
+        )
+        .await;
 
         let channels = pick_channels(&ui);
         report(
@@ -290,6 +304,26 @@ pub fn start(ui: Rc<Ui>) {
                 for (id, name) in [a, b] {
                     measure(&rec, "back", "return", back()).await;
                     measure(&rec, "open", &format!("return:{name}"), open(id)).await;
+                }
+            }
+        }
+
+        // The slide alone (same conversation back on screen) and a switch
+        // without the slide, to tell the page animation from the switch.
+        if channels.len() >= 2 {
+            let a = &channels[channels.len() - 2];
+            let b = &channels[channels.len() - 1];
+            for _ in 0..3 {
+                measure(&rec, "back", "slide", back()).await;
+                measure(&rec, "slide", "same conversation", {
+                    let ui = ui.clone();
+                    move || ui.split.set_show_content(true)
+                })
+                .await;
+            }
+            for _ in 0..3 {
+                for (id, name) in [a, b] {
+                    measure(&rec, "inplace", name, open(id)).await;
                 }
             }
         }
@@ -328,7 +362,11 @@ pub fn start(ui: Rc<Ui>) {
                 .collect();
             gaps.sort_by(f64::total_cmp);
             let pct = |p: f64| gaps.get(((gaps.len() as f64 - 1.0) * p) as usize).copied();
-            let worst = frames.iter().map(|f| f.end - f.start).max().unwrap_or_default();
+            let worst = frames
+                .iter()
+                .map(|f| f.end - f.start)
+                .max()
+                .unwrap_or_default();
             report(
                 "scroll",
                 json!({
