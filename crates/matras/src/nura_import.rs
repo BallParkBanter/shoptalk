@@ -242,32 +242,67 @@ fn parse_session(secret: &[u8]) -> Option<Session> {
     Some((read("server")?, read("token")?))
 }
 
-/// The key gnome-keyring's Secret portal keeps for `id`, from the login
-/// keyring over the Secret Service.
+/// Secrets of every item matching `attributes`, read with the Secret
+/// Service's own `SearchItems` + `GetSecrets` calls.
+///
+/// Not through oo7's `Item` wrapper: gnome-keyring 51 lists an item its
+/// portal created since the daemon started, but answers "Object does not
+/// exist" to any call on the item itself (found in the Nura VM, 2026-12-06).
+/// The service-level calls work for those items too.
 #[cfg(feature = "secret-service")]
-async fn portal_secret(
-    service: &oo7::dbus::Service<'_>,
-    id: &str,
-) -> Result<Option<oo7::Secret>, String> {
-    let attrs = std::collections::HashMap::from([
-        ("xdg:schema", "org.freedesktop.portal.Secret"),
-        ("app_id", id),
-    ]);
-    for collection in service.collections().await.map_err(|e| e.to_string())? {
-        if let Some(item) = collection
-            .search_items(&attrs)
-            .await
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .next()
-        {
-            if item.is_locked().await.map_err(|e| e.to_string())? {
-                item.unlock(None).await.map_err(|e| e.to_string())?;
-            }
-            return Ok(Some(item.secret().await.map_err(|e| e.to_string())?));
-        }
+async fn service_secrets(attributes: &[(&str, &str)]) -> Result<Vec<Vec<u8>>, String> {
+    use oo7::zbus::{self, zvariant};
+    use std::collections::HashMap;
+    let e = |e: zbus::Error| e.to_string();
+    let conn = zbus::Connection::session().await.map_err(e)?;
+    let service = zbus::Proxy::new(
+        &conn,
+        "org.freedesktop.secrets",
+        "/org/freedesktop/secrets",
+        "org.freedesktop.Secret.Service",
+    )
+    .await
+    .map_err(e)?;
+    let attrs: HashMap<&str, &str> = attributes.iter().copied().collect();
+    let (unlocked, locked): (
+        Vec<zvariant::OwnedObjectPath>,
+        Vec<zvariant::OwnedObjectPath>,
+    ) = service.call("SearchItems", &(attrs,)).await.map_err(e)?;
+    let mut items = unlocked;
+    if !locked.is_empty() {
+        // No prompt handling: if unlocking needs a password prompt, the
+        // import is retried on a later start instead.
+        let (done, _prompt): (Vec<zvariant::OwnedObjectPath>, zvariant::OwnedObjectPath) =
+            service.call("Unlock", &(locked,)).await.map_err(e)?;
+        items.extend(done);
     }
-    Ok(None)
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (_, session): (zvariant::OwnedValue, zvariant::OwnedObjectPath) = service
+        .call("OpenSession", &("plain", zvariant::Value::from("")))
+        .await
+        .map_err(e)?;
+    type Secret = (zvariant::OwnedObjectPath, Vec<u8>, Vec<u8>, String);
+    let secrets: Result<HashMap<zvariant::OwnedObjectPath, Secret>, String> = service
+        .call("GetSecrets", &(&items, &session))
+        .await
+        .map_err(e);
+    let _ = conn
+        .call_method(
+            Some("org.freedesktop.secrets"),
+            session.as_str(),
+            Some("org.freedesktop.Secret.Session"),
+            "Close",
+            &(),
+        )
+        .await;
+    // Same order as the search returned them.
+    let mut secrets = secrets?;
+    Ok(items
+        .iter()
+        .filter_map(|path| secrets.remove(path).map(|(_, _, value, _)| value))
+        .collect())
 }
 
 /// Every session the old app `id` stored, wherever it stored it.
@@ -278,27 +313,28 @@ async fn old_sessions(
     own: &Roots,
 ) -> Result<(Vec<Session>, &'static str), String> {
     let wanted = std::collections::HashMap::from([("application", id), ("type", "session")]);
-    let service = oo7::dbus::Service::new()
-        .await
-        .map_err(|e| format!("secret service: {e}"))?;
 
-    // 1. The old app's own file keyring (a Flatpak with the Secret portal).
-    // Our own keyring folder is not the old app's.
+    // 1. The old app's own file keyring (a Flatpak with the Secret portal),
+    //    opened with the key gnome-keyring's portal keeps for that app id.
+    //    Our own keyring folder is not the old app's.
     for old in candidate_roots(home, id, own)
         .into_iter()
         .filter(|r| r != own)
     {
         for file in keyring_files(&old.data) {
-            let Some(secret) = portal_secret(&service, id)
-                .await
-                .map_err(|e| format!("portal key: {e}"))?
-            else {
+            let keys = service_secrets(&[
+                ("xdg:schema", "org.freedesktop.portal.Secret"),
+                ("app_id", id),
+            ])
+            .await
+            .map_err(|e| format!("portal key: {e}"))?;
+            let Some(key) = keys.into_iter().next() else {
                 return Err(format!(
                     "{} exists but the portal key for {id} is missing",
                     file.display()
                 ));
             };
-            let keyring = oo7::file::Keyring::load(&file, secret)
+            let keyring = oo7::file::Keyring::load(&file, oo7::Secret::from(key))
                 .await
                 .map_err(|e| format!("{}: {e}", file.display()))?;
             let items = keyring
@@ -316,20 +352,12 @@ async fn old_sessions(
     }
 
     // 2. The host Secret Service (an old copy that ran outside a Flatpak).
-    let mut found = Vec::new();
-    for collection in service.collections().await.map_err(|e| e.to_string())? {
-        for item in collection
-            .search_items(&wanted)
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            if item.is_locked().await.unwrap_or(true) {
-                item.unlock(None).await.map_err(|e| e.to_string())?;
-            }
-            let secret = item.secret().await.map_err(|e| e.to_string())?;
-            found.extend(parse_session(secret.as_bytes()));
-        }
-    }
+    let found = service_secrets(&[("application", id), ("type", "session")])
+        .await
+        .map_err(|e| format!("secret service: {e}"))?
+        .iter()
+        .filter_map(|secret| parse_session(secret))
+        .collect();
     Ok((found, "host secret service"))
 }
 
