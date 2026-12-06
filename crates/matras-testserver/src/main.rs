@@ -829,6 +829,47 @@ fn seed(app: &App) -> String {
         app.add_post(DEV, author, &format!("Backlog message {}", i + 1), "");
     }
 
+    // The generated channels' own history, for timing channel switches between
+    // busy conversations: a mix of short lines, long paragraphs, lists, code,
+    // links and mentions, with a few reactions and threads, as a real team's
+    // channels have. `MM_FILLER_HISTORY=60` is what the speed runs use.
+    let filler_history: usize = std::env::var("MM_FILLER_HISTORY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    const LINES: [&str; 10] = [
+        "Morning! Build is green again.",
+        "Pushed the fix for the reconnect loop. It waits for the socket to close before it opens a new one, so we no longer get two sessions fighting over the same token. Can someone try it on a slow network?",
+        "Notes from today:\n- release moves to Thursday\n- **calls** need one more pass on the echo test\n- docs are in the wiki, see https://docs.example.org/release-notes",
+        "@lena did the new icons land?",
+        "```\n$ cargo test --release\ntest result: ok. 215 passed; 0 failed\n```",
+        "Thanks, looks good to me :thumbsup:",
+        "I read through the thread again and I think we should keep the old behaviour for desktop and only change it on phones, where the header is too narrow for three buttons and the title. Happy to be told otherwise.",
+        "Link for later: https://example.org/articles/how-we-cut-startup-time-in-half",
+        "*Reminder:* standup is at 10:15 tomorrow, not 10:00.",
+        "ok",
+    ];
+    for n in 0..filler_count() {
+        let channel_id = filler_id(n);
+        for i in 0..filler_history {
+            let author = [SARA, MIKK, LENA, ME, LENA, SARA][(i + n) % 6];
+            let post = app.add_post(&channel_id, author, LINES[(i * 7 + n) % LINES.len()], "");
+            let post_id = post["id"].as_str().unwrap_or_default().to_string();
+            if i % 9 == 4 {
+                for (user_id, emoji) in [(LENA, "eyes"), (MIKK, "+1")] {
+                    let reaction = json!({
+                        "user_id": user_id, "post_id": post_id, "emoji_name": emoji,
+                        "create_at": now(), "update_at": now(), "delete_at": 0, "channel_id": channel_id,
+                    });
+                    apply_reaction(app, &post_id, &reaction, true);
+                }
+            }
+            if i % 13 == 6 {
+                app.add_post(&channel_id, MIKK, "Agreed, doing it now.", &post_id);
+            }
+        }
+    }
+
     let root = app.add_post(
         DEV,
         SARA,

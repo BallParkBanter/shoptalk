@@ -15,6 +15,7 @@ mod android_context;
 #[cfg(target_os = "android")]
 mod android_permissions;
 mod autocomplete;
+mod bench;
 mod browser;
 mod call_dock;
 
@@ -7603,6 +7604,9 @@ fn bootstrap(ui: Rc<Ui>, on_auth_failure: Option<Box<dyn FnOnce()>>) {
             }
 
             ui.refresh_all();
+            if bench::enabled() {
+                bench::start(ui.clone());
+            }
             ui.load_inbox();
             ui.load_drafts();
             ui.load_bots();

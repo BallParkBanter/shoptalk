@@ -364,7 +364,9 @@ fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
             list_item.set_activatable(false);
             let item = item.borrow::<FeedItem>();
             let post_id = item.post_id().map(str::to_owned);
+            let built = std::time::Instant::now();
             let child = render_item(&item, &context);
+            super::bench::row_built(built.elapsed());
             child.set_hexpand(true);
             if let Some(post_id) = post_id {
                 visible_posts
@@ -1333,6 +1335,11 @@ impl ChatView {
         let buffer = self.entry.buffer();
         buffer.place_cursor(&buffer.end_iter());
         *self.restoring.borrow_mut() = false;
+    }
+
+    /// Bench (`MATRAS_BENCH`): the open conversation's scroll position.
+    pub fn bench_adjustment(&self) -> Option<gtk::Adjustment> {
+        Some(self.feed().scroller.vadjustment())
     }
 
     /// Demo: scroll `px` up from where the feed is, as a reader's wheel would.
