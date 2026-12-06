@@ -1,6 +1,6 @@
 # Matras Nura: our soft fork of Matras
 
-*Last validated: 2026-12-06*
+*Last validated: 2026-12-06 (import tested in the Nura VM with a fake account on matras-testserver)*
 
 This repo is Bo's copy of [Matras](https://altlinux.space/toxblh/matras), the GTK 4 / Rust
 Mattermost client by Anton Palgunov (toxblh), made into a Nura phone app. It is a **soft fork**:
@@ -164,8 +164,8 @@ On its first start under a new app id the app copies, from the first id in `IMPO
 has anything (code: `crates/matras/src/nura_import.rs`):
 
 1. **Files** (before the window opens): `settings.json` (background, autostart, cache limit),
-   the plaintext `session.json` fallback if one exists, the `snapshot.json` that reopens the last
-   team and channel, and the SQLite message store per server (with its `-wal`/`-shm`). Not the
+   the plaintext `session.json` fallback if one exists, the cache `snapshot.json` (team and scroll
+   positions), and the SQLite message store per server (with its `-wal`/`-shm`). Not the
    image/HTTP cache (can be gigabytes, refills itself) or a half-finished SSO sign-in.
 2. **The sign-in token** (before sessions load). In a Flatpak, Matras keeps it in oo7's file
    keyring `~/.var/app/ru.toxblh.Matras/data/keyrings/default.keyring`, encrypted with a key
