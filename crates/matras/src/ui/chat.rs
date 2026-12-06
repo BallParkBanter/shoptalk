@@ -134,11 +134,13 @@ pub struct ChatView {
     presence_line: RefCell<Option<String>>,
     people: RefCell<Option<(String, i64, Option<usize>)>>,
     header_channel: RefCell<String>,
-    messages: gtk::gio::ListStore,
-    message_list: gtk::ListView,
-    /// Realised message widgets, weakly held so GtkListView remains free to
-    /// recycle them. Used to save a stable post id at 30% of the viewport.
-    visible_posts: VisiblePosts,
+    /// The conversation on screen.
+    feed: Rc<RefCell<Option<Rc<FeedView>>>>,
+    /// It and the few opened before it, newest first. Going back to one of
+    /// these shows its list as it was left instead of building it again.
+    feeds: RefCell<Vec<Rc<FeedView>>>,
+    feed_stack: gtk::Stack,
+    feed_parts: FeedParts,
     render_context: Rc<RefCell<Option<RenderContext>>>,
     entry: gtk::TextView,
     call_button: gtk::Button,
@@ -188,33 +190,13 @@ pub struct ChatView {
     placeholder: gtk::Label,
     /// What was in the composer when an edit began; it comes back after.
     draft_before_edit: Rc<RefCell<Option<String>>>,
-    /// Watches the composer's height for [`pad_under`].
+    /// Watches the composer's height for the feeds' padding.
     _bottom_size: gtk::WidgetPaintable,
     /// The post being edited, when the composer is in edit mode.
     editing: Rc<RefCell<Option<String>>>,
     /// Set while a draft is being put back, so the change it causes is not
     /// mistaken for the user typing.
     restoring: Rc<RefCell<bool>>,
-    /// False while the reader is scrolled up in history, so live messages do
-    /// not yank them back to the bottom.
-    pinned_to_bottom: Rc<RefCell<bool>>,
-    /// Edge-trigger for history pagination. A physical approach to the top
-    /// produces one request, not one request per high-resolution scroll tick.
-    pagination_armed: Rc<Cell<bool>>,
-    /// A programmatic scroll asked for before GtkListView had been measured.
-    /// The list drops such a request — there is no allocation to scroll
-    /// within — and on a cold start every scroll is one of these, which is
-    /// how a restored channel came up at the top of its block however loudly
-    /// the trace said otherwise. Re-applied the moment the adjustment gains
-    /// bounds, which is the first thing that happens after the measure.
-    pending_scroll: Rc<Cell<Option<(u64, u32)>>>,
-    /// Bumped by every programmatic scroll. Both of them keep nudging the
-    /// adjustment for a few frames after the request, because GtkListView
-    /// measures late, so two requests issued in the same frame would spend
-    /// those frames overwriting each other — which is what landing at the
-    /// bottom and then restoring a saved anchor is. The later request wins:
-    /// an earlier one whose number has moved on stops.
-    scroll_epoch: Rc<Cell<u64>>,
 }
 
 /// Everything needed to turn a data item into a message row. Shared with the
@@ -318,6 +300,283 @@ impl FeedItem {
         }
         hash.finish()
     }
+}
+
+/// How many conversations keep their list alive: going back and forth between
+/// a few channels then swaps lists instead of building rows again.
+const FEED_VIEWS: usize = 4;
+
+/// One conversation's list: its rows, scroll position and scroll state.
+struct FeedView {
+    /// The channel it shows; empty for the blank list the pane starts with.
+    channel: RefCell<String>,
+    messages: gtk::gio::ListStore,
+    list: gtk::ListView,
+    scroller: gtk::ScrolledWindow,
+    /// Realised message widgets, weakly held so GtkListView remains free to
+    /// recycle them. Used to save a stable post id at 30% of the viewport.
+    visible_posts: VisiblePosts,
+    /// False while the reader is scrolled up in history, so live messages do
+    /// not yank them back to the bottom.
+    pinned_to_bottom: Rc<RefCell<bool>>,
+    /// Edge-trigger for history pagination. A physical approach to the top
+    /// produces one request, not one request per high-resolution scroll tick.
+    pagination_armed: Rc<Cell<bool>>,
+    /// A programmatic scroll asked for before GtkListView had been measured.
+    /// The list drops such a request — there is no allocation to scroll
+    /// within — and on a cold start every scroll is one of these. Re-applied
+    /// the moment the adjustment gains bounds.
+    pending_scroll: Rc<Cell<Option<(u64, u32)>>>,
+    /// Bumped by every programmatic scroll; the later request wins.
+    scroll_epoch: Rc<Cell<u64>>,
+}
+
+/// What every feed list shares, to build another one.
+struct FeedParts {
+    render_context: Rc<RefCell<Option<RenderContext>>>,
+    on_scrollback: Rc<dyn Fn()>,
+    on_scrollforward: Rc<dyn Fn()>,
+    /// The composer that floats over every list's end.
+    bottom: gtk::Box,
+    /// The padding class that keeps a list's end clear of it.
+    pad_class: String,
+}
+
+fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
+    let messages = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
+    let render_context = parts.render_context.clone();
+    let visible_posts = Rc::new(RefCell::new(Vec::new()));
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_bind({
+        let render_context = render_context.clone();
+        let visible_posts = visible_posts.clone();
+        move |_, object| {
+            let list_item = object
+                .downcast_ref::<gtk::ListItem>()
+                .expect("factory must receive GtkListItem");
+            let Some(item) = list_item.item().and_downcast::<glib::BoxedAnyObject>() else {
+                return;
+            };
+            let Some(context) = render_context.borrow().clone() else {
+                return;
+            };
+            list_item.set_selectable(false);
+            list_item.set_activatable(false);
+            let item = item.borrow::<FeedItem>();
+            let post_id = item.post_id().map(str::to_owned);
+            let child = render_item(&item, &context);
+            child.set_hexpand(true);
+            if let Some(post_id) = post_id {
+                visible_posts
+                    .borrow_mut()
+                    .push((post_id, child.downgrade()));
+            }
+            list_item.set_child(Some(&child));
+        }
+    });
+    factory.connect_unbind(|_, object| {
+        object
+            .downcast_ref::<gtk::ListItem>()
+            .expect("factory must receive GtkListItem")
+            .set_child(gtk::Widget::NONE)
+    });
+
+    let selection = gtk::NoSelection::new(Some(messages.clone()));
+    let message_list = gtk::ListView::new(Some(selection), Some(factory));
+    message_list.add_css_class("message-list");
+    message_list.set_single_click_activate(false);
+    message_list.set_tab_behavior(gtk::ListTabBehavior::Item);
+    // A virtual list needs the full viewport to decide what is visible.
+    // Align::End constrains it to a small natural allocation, clipping
+    // both rows and long lines instead of merely bottom-aligning content.
+    message_list.set_valign(gtk::Align::Fill);
+    message_list.set_vexpand(true);
+    message_list.set_hexpand(true);
+    message_list.set_show_separators(false);
+    // No vertical margin: a margin shrinks the list inside the scroller
+    // and it clips rows there, short of the window's bottom edge. The
+    // gaps are padding (style.css and `pad_under`), which rows scroll in.
+    message_list.set_margin_start(12);
+    message_list.set_margin_end(12);
+
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        // It must be the direct child or it cannot tell which rows are
+        // off-screen and therefore recyclable.
+        .child(&message_list)
+        .build();
+
+    {
+        let adjustment = scroller.vadjustment();
+        messages.connect_items_changed(move |model, position, removed, added| {
+            if scroll_trace_enabled() {
+                tracing::info!(
+                    target: "matras::scroll",
+                    event = "model-items-changed",
+                    position,
+                    removed,
+                    added,
+                    items = model.n_items(),
+                    value = adjustment.value(),
+                    upper = adjustment.upper(),
+                    page_size = adjustment.page_size(),
+                    "scroll trace"
+                );
+            }
+        });
+    }
+
+    {
+        let traced = Rc::new(Cell::new(false));
+        message_list.connect_map(move |widget| {
+            if !scroll_trace_enabled() || traced.replace(true) {
+                return;
+            }
+            let Some(clock) = widget.frame_clock() else {
+                return;
+            };
+            let previous_time = Rc::new(Cell::new(0i64));
+            clock.connect_after_paint(move |clock| {
+                let frame_time = clock.frame_time();
+                let previous = previous_time.replace(frame_time);
+                let delta_us = if previous == 0 {
+                    0
+                } else {
+                    frame_time.saturating_sub(previous)
+                };
+                let timings = clock.current_timings();
+                tracing::trace!(
+                    target: "matras::scroll",
+                    event = "frame-after-paint",
+                    frame = clock.frame_counter(),
+                    frame_time_us = frame_time,
+                    delta_us,
+                    refresh_interval_us = timings
+                        .as_ref()
+                        .map(|timings| timings.refresh_interval())
+                        .unwrap_or_default(),
+                    presentation_time_us = timings
+                        .as_ref()
+                        .map(|timings| timings.presentation_time())
+                        .unwrap_or_default(),
+                    predicted_presentation_time_us = timings
+                        .as_ref()
+                        .map(|timings| timings.predicted_presentation_time())
+                        .unwrap_or_default(),
+                    "scroll trace"
+                );
+            });
+        });
+    }
+
+    let pinned_to_bottom = Rc::new(RefCell::new(true));
+    let pagination_armed = Rc::new(Cell::new(true));
+    {
+        let pinned = pinned_to_bottom.clone();
+        let pin_candidate = Rc::new(Cell::new(false));
+        let pagination_armed = pagination_armed.clone();
+        let forward_armed = Cell::new(true);
+        let on_scrollback = parts.on_scrollback.clone();
+        let on_scrollforward = parts.on_scrollforward.clone();
+        scroller.vadjustment().connect_value_changed(move |adj| {
+            let was_pinned = *pinned.borrow();
+            let at_bottom = at_live_edge(adj);
+            update_live_edge_pin(adj, &pinned, &pin_candidate);
+
+            if scroll_trace_enabled() {
+                tracing::info!(
+                    target: "matras::scroll",
+                    event = "adjustment-value-changed",
+                    value = adj.value(),
+                    upper = adj.upper(),
+                    page_size = adj.page_size(),
+                    was_pinned,
+                    at_bottom,
+                    near_history_start = adj.value() < adj.page_size() * 2.0,
+                    "scroll trace"
+                );
+            }
+
+            if at_bottom || adj.value() > adj.page_size() * 3.0 {
+                pagination_armed.set(true);
+            }
+            // This deliberately mirrors Fractal: observe GTK's scroll
+            // state without installing a competing gesture controller or
+            // writing Adjustment.value. The latch makes the threshold
+            // edge-triggered while preserving GTK's kinetic scrolling.
+            if !at_bottom
+                && pagination_armed.get()
+                && adj.value() < adj.page_size() * 2.0
+                && adj.upper() > adj.page_size()
+            {
+                pagination_armed.set(false);
+                on_scrollback();
+            }
+            // Edge-triggered the same way: once per arrival at the bottom.
+            if !at_bottom {
+                forward_armed.set(true);
+            } else if forward_armed.replace(false) {
+                on_scrollforward();
+            }
+        });
+    }
+    let pending_scroll: Rc<Cell<Option<(u64, u32)>>> = Rc::new(Cell::new(None));
+    let scroll_epoch = Rc::new(Cell::new(0u64));
+    scroller.vadjustment().connect_changed({
+        let pending_scroll = pending_scroll.clone();
+        let scroll_epoch = scroll_epoch.clone();
+        let list = message_list.clone();
+        move |adj| {
+            if scroll_trace_enabled() {
+                tracing::info!(
+                    target: "matras::scroll",
+                    event = "adjustment-bounds-changed",
+                    value = adj.value(),
+                    upper = adj.upper(),
+                    page_size = adj.page_size(),
+                    "scroll trace"
+                );
+            }
+            // The list has just been measured, so a request it dropped
+            // for want of an allocation can be made again — but not from
+            // inside the measure itself, where it is dropped a second
+            // time. On the idle right after it, the list is allocated and
+            // takes it.
+            if let Some(position) = pending_scroll
+                .take()
+                .filter(|(epoch, _)| *epoch == scroll_epoch.get())
+                .map(|(_, position)| position)
+            {
+                let list = list.clone();
+                glib::idle_add_local_once(move || {
+                    if scroll_trace_enabled() {
+                        tracing::warn!(
+                            target: "matras::scroll",
+                            event = "programmatic-scroll-to",
+                            reason = "deferred-until-measured",
+                            position,
+                            "scroll trace"
+                        );
+                    }
+                    list.scroll_to(position, gtk::ListScrollFlags::NONE, None);
+                });
+            }
+        }
+    });
+    attach_pad(&parts.pad_class, &parts.bottom, &message_list, &scroller);
+    stack.add_child(&scroller);
+    Rc::new(FeedView {
+        channel: RefCell::default(),
+        messages,
+        list: message_list,
+        scroller,
+        visible_posts,
+        pinned_to_bottom,
+        pagination_armed,
+        pending_scroll,
+        scroll_epoch,
+    })
 }
 
 fn model_item(store: &gtk::gio::ListStore, position: u32) -> Option<FeedItem> {
@@ -530,68 +789,13 @@ impl ChatView {
         call_banner.connect_button_clicked(move |_| on_call());
 
         // --- messages
-        let messages = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
+        // Each conversation gets its own list (see `FeedView`); they share
+        // one place in the pane and one floating composer.
         let render_context: Rc<RefCell<Option<RenderContext>>> = Rc::new(RefCell::new(None));
-        let visible_posts = Rc::new(RefCell::new(Vec::new()));
-        let factory = gtk::SignalListItemFactory::new();
-        factory.connect_bind({
-            let render_context = render_context.clone();
-            let visible_posts = visible_posts.clone();
-            move |_, object| {
-                let list_item = object
-                    .downcast_ref::<gtk::ListItem>()
-                    .expect("factory must receive GtkListItem");
-                let Some(item) = list_item.item().and_downcast::<glib::BoxedAnyObject>() else {
-                    return;
-                };
-                let Some(context) = render_context.borrow().clone() else {
-                    return;
-                };
-                list_item.set_selectable(false);
-                list_item.set_activatable(false);
-                let item = item.borrow::<FeedItem>();
-                let post_id = item.post_id().map(str::to_owned);
-                let child = render_item(&item, &context);
-                child.set_hexpand(true);
-                if let Some(post_id) = post_id {
-                    visible_posts
-                        .borrow_mut()
-                        .push((post_id, child.downgrade()));
-                }
-                list_item.set_child(Some(&child));
-            }
-        });
-        factory.connect_unbind(|_, object| {
-            object
-                .downcast_ref::<gtk::ListItem>()
-                .expect("factory must receive GtkListItem")
-                .set_child(gtk::Widget::NONE)
-        });
-
-        let selection = gtk::NoSelection::new(Some(messages.clone()));
-        let message_list = gtk::ListView::new(Some(selection), Some(factory));
-        message_list.add_css_class("message-list");
-        message_list.set_single_click_activate(false);
-        message_list.set_tab_behavior(gtk::ListTabBehavior::Item);
-        // A virtual list needs the full viewport to decide what is visible.
-        // Align::End constrains it to a small natural allocation, clipping
-        // both rows and long lines instead of merely bottom-aligning content.
-        message_list.set_valign(gtk::Align::Fill);
-        message_list.set_vexpand(true);
-        message_list.set_hexpand(true);
-        message_list.set_show_separators(false);
-        // No vertical margin: a margin shrinks the list inside the scroller
-        // and it clips rows there, short of the window's bottom edge. The
-        // gaps are padding (style.css and `pad_under`), which rows scroll in.
-        message_list.set_margin_start(12);
-        message_list.set_margin_end(12);
-
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
+        let feed_stack = gtk::Stack::builder()
             .vexpand(true)
-            // It must be the direct child or it cannot tell which rows are
-            // off-screen and therefore recyclable.
-            .child(&message_list)
+            .hhomogeneous(false)
+            .vhomogeneous(false)
             .build();
         let older_spinner = gtk::Spinner::builder()
             .halign(gtk::Align::Center)
@@ -601,164 +805,8 @@ impl ChatView {
             .build();
         let scroll_overlay = gtk::Overlay::new();
         scroll_overlay.set_vexpand(true);
-        scroll_overlay.set_child(Some(&scroller));
+        scroll_overlay.set_child(Some(&feed_stack));
         scroll_overlay.add_overlay(&older_spinner);
-
-        {
-            let adjustment = scroller.vadjustment();
-            messages.connect_items_changed(move |model, position, removed, added| {
-                if scroll_trace_enabled() {
-                    tracing::info!(
-                        target: "matras::scroll",
-                        event = "model-items-changed",
-                        position,
-                        removed,
-                        added,
-                        items = model.n_items(),
-                        value = adjustment.value(),
-                        upper = adjustment.upper(),
-                        page_size = adjustment.page_size(),
-                        "scroll trace"
-                    );
-                }
-            });
-        }
-
-        {
-            let traced = Rc::new(Cell::new(false));
-            message_list.connect_map(move |widget| {
-                if !scroll_trace_enabled() || traced.replace(true) {
-                    return;
-                }
-                let Some(clock) = widget.frame_clock() else {
-                    return;
-                };
-                let previous_time = Rc::new(Cell::new(0i64));
-                clock.connect_after_paint(move |clock| {
-                    let frame_time = clock.frame_time();
-                    let previous = previous_time.replace(frame_time);
-                    let delta_us = if previous == 0 {
-                        0
-                    } else {
-                        frame_time.saturating_sub(previous)
-                    };
-                    let timings = clock.current_timings();
-                    tracing::trace!(
-                        target: "matras::scroll",
-                        event = "frame-after-paint",
-                        frame = clock.frame_counter(),
-                        frame_time_us = frame_time,
-                        delta_us,
-                        refresh_interval_us = timings
-                            .as_ref()
-                            .map(|timings| timings.refresh_interval())
-                            .unwrap_or_default(),
-                        presentation_time_us = timings
-                            .as_ref()
-                            .map(|timings| timings.presentation_time())
-                            .unwrap_or_default(),
-                        predicted_presentation_time_us = timings
-                            .as_ref()
-                            .map(|timings| timings.predicted_presentation_time())
-                            .unwrap_or_default(),
-                        "scroll trace"
-                    );
-                });
-            });
-        }
-
-        let pinned_to_bottom = Rc::new(RefCell::new(true));
-        let pagination_armed = Rc::new(Cell::new(true));
-        {
-            let pinned = pinned_to_bottom.clone();
-            let pin_candidate = Rc::new(Cell::new(false));
-            let pagination_armed = pagination_armed.clone();
-            let forward_armed = Cell::new(true);
-            scroller.vadjustment().connect_value_changed(move |adj| {
-                let was_pinned = *pinned.borrow();
-                let at_bottom = at_live_edge(adj);
-                update_live_edge_pin(adj, &pinned, &pin_candidate);
-
-                if scroll_trace_enabled() {
-                    tracing::info!(
-                        target: "matras::scroll",
-                        event = "adjustment-value-changed",
-                        value = adj.value(),
-                        upper = adj.upper(),
-                        page_size = adj.page_size(),
-                        was_pinned,
-                        at_bottom,
-                        near_history_start = adj.value() < adj.page_size() * 2.0,
-                        "scroll trace"
-                    );
-                }
-
-                if at_bottom || adj.value() > adj.page_size() * 3.0 {
-                    pagination_armed.set(true);
-                }
-                // This deliberately mirrors Fractal: observe GTK's scroll
-                // state without installing a competing gesture controller or
-                // writing Adjustment.value. The latch makes the threshold
-                // edge-triggered while preserving GTK's kinetic scrolling.
-                if !at_bottom
-                    && pagination_armed.get()
-                    && adj.value() < adj.page_size() * 2.0
-                    && adj.upper() > adj.page_size()
-                {
-                    pagination_armed.set(false);
-                    on_scrollback();
-                }
-                // Edge-triggered the same way: once per arrival at the bottom.
-                if !at_bottom {
-                    forward_armed.set(true);
-                } else if forward_armed.replace(false) {
-                    on_scrollforward();
-                }
-            });
-        }
-        let pending_scroll: Rc<Cell<Option<(u64, u32)>>> = Rc::new(Cell::new(None));
-        let scroll_epoch = Rc::new(Cell::new(0u64));
-        scroller.vadjustment().connect_changed({
-            let pending_scroll = pending_scroll.clone();
-            let scroll_epoch = scroll_epoch.clone();
-            let list = message_list.clone();
-            move |adj| {
-                if scroll_trace_enabled() {
-                    tracing::info!(
-                        target: "matras::scroll",
-                        event = "adjustment-bounds-changed",
-                        value = adj.value(),
-                        upper = adj.upper(),
-                        page_size = adj.page_size(),
-                        "scroll trace"
-                    );
-                }
-                // The list has just been measured, so a request it dropped
-                // for want of an allocation can be made again — but not from
-                // inside the measure itself, where it is dropped a second
-                // time. On the idle right after it, the list is allocated and
-                // takes it.
-                if let Some(position) = pending_scroll
-                    .take()
-                    .filter(|(epoch, _)| *epoch == scroll_epoch.get())
-                    .map(|(_, position)| position)
-                {
-                    let list = list.clone();
-                    glib::idle_add_local_once(move || {
-                        if scroll_trace_enabled() {
-                            tracing::warn!(
-                                target: "matras::scroll",
-                                event = "programmatic-scroll-to",
-                                reason = "deferred-until-measured",
-                                position,
-                                "scroll trace"
-                            );
-                        }
-                        list.scroll_to(position, gtk::ListScrollFlags::NONE, None);
-                    });
-                }
-            }
-        });
 
         // --- composer
         let on_files = Rc::new(on_files);
@@ -931,7 +979,27 @@ impl ChatView {
         bottom.append(&attachments);
         bottom.append(&composer);
         scroll_overlay.add_overlay(&bottom);
-        let bottom_size = pad_under(&bottom, &message_list, &scroller, &pinned_to_bottom);
+        let feed: Rc<RefCell<Option<Rc<FeedView>>>> = Rc::default();
+        let feed_pad = feed_pad(&bottom, {
+            let feed = feed.clone();
+            Rc::new(move || {
+                let view = feed.borrow().clone()?;
+                let pinned = *view.pinned_to_bottom.borrow();
+                Some((view.list.clone(), pinned))
+            })
+        });
+        let feed_parts = FeedParts {
+            render_context: render_context.clone(),
+            on_scrollback: Rc::new(on_scrollback),
+            on_scrollforward: Rc::new(on_scrollforward),
+            bottom: bottom.clone(),
+            pad_class: feed_pad.class.clone(),
+        };
+        // Blank until the first channel claims it, so the pane always has a
+        // list to answer for.
+        let first = build_feed_view(&feed_parts, &feed_stack);
+        feed_stack.set_visible_child(&first.scroller);
+        *feed.borrow_mut() = Some(first.clone());
 
         let placeholder = adw::StatusPage::builder()
             .icon_name("chat-message-new-symbolic")
@@ -993,9 +1061,10 @@ impl ChatView {
             presence_line: RefCell::default(),
             people: RefCell::default(),
             header_channel: RefCell::default(),
-            messages,
-            message_list,
-            visible_posts,
+            feed,
+            feeds: RefCell::new(vec![first]),
+            feed_stack,
+            feed_parts,
             render_context,
             entry,
             call_button,
@@ -1019,40 +1088,74 @@ impl ChatView {
             edit_text,
             placeholder: composer_hint,
             draft_before_edit,
-            _bottom_size: bottom_size,
+            _bottom_size: feed_pad.paintable,
             editing,
             restoring,
             showing: RefCell::new(None),
             older_spinner,
             loading: Rc::new(RefCell::new(false)),
             connection,
-            pinned_to_bottom,
-            pagination_armed,
-            pending_scroll,
-            scroll_epoch,
         }
     }
 
     /// Asks the list for a position, remembering the request when the list is
     /// not in a state to act on it.
+    /// The conversation list on screen.
+    fn feed(&self) -> Rc<FeedView> {
+        self.feed
+            .borrow()
+            .clone()
+            .expect("the pane always has a feed list")
+    }
+
+    /// Puts `channel_id`'s list on screen, building one if none of the kept
+    /// ones shows it. Returns whether it was kept, i.e. already drawn.
+    fn show_feed_for(&self, channel_id: &str) -> bool {
+        let mut feeds = self.feeds.borrow_mut();
+        let (view, kept) = match feeds.iter().position(|v| *v.channel.borrow() == channel_id) {
+            Some(i) => (feeds.remove(i), true),
+            None => {
+                // The blank starting list is claimed rather than left empty.
+                let view = match feeds.iter().position(|v| v.channel.borrow().is_empty()) {
+                    Some(i) => feeds.remove(i),
+                    None => build_feed_view(&self.feed_parts, &self.feed_stack),
+                };
+                *view.channel.borrow_mut() = channel_id.to_string();
+                (view, false)
+            }
+        };
+        self.feed_stack.set_visible_child(&view.scroller);
+        set_scrolled_up(&self.feed_parts.bottom, &view.scroller.vadjustment());
+        feeds.insert(0, view.clone());
+        while feeds.len() > FEED_VIEWS {
+            if let Some(old) = feeds.pop() {
+                self.feed_stack.remove(&old.scroller);
+            }
+        }
+        *self.feed.borrow_mut() = Some(view);
+        kept
+    }
+
     fn request_scroll(&self, position: u32) {
-        self.message_list
+        self.feed()
+            .list
             .scroll_to(position, gtk::ListScrollFlags::NONE, None);
         // Held only while the list has no allocation to scroll within, and
         // stamped with the request it belongs to: by the time the list is
         // measured this may have been superseded by a saved anchor, and
         // re-issuing it then would drag the reader to the bottom the anchor
         // had just moved them away from.
-        self.pending_scroll
-            .set((self.message_list.height() == 0).then(|| (self.scroll_epoch.get(), position)));
+        self.feed().pending_scroll.set(
+            (self.feed().list.height() == 0).then(|| (self.feed().scroll_epoch.get(), position)),
+        );
     }
 
     /// Claims the feed for a new programmatic scroll, invalidating the one
     /// before it.
     fn begin_scroll(&self) -> (u64, Rc<Cell<u64>>) {
-        let epoch = self.scroll_epoch.get().wrapping_add(1);
-        self.scroll_epoch.set(epoch);
-        (epoch, self.scroll_epoch.clone())
+        let epoch = self.feed().scroll_epoch.get().wrapping_add(1);
+        self.feed().scroll_epoch.set(epoch);
+        (epoch, self.feed().scroll_epoch.clone())
     }
 
     /// Marks the first page of a channel as in flight. Only matters while
@@ -1234,7 +1337,7 @@ impl ChatView {
 
     /// Demo: scroll `px` up from where the feed is, as a reader's wheel would.
     pub fn demo_scroll_up(&self, px: f64) {
-        if let Some(adj) = self.message_list.vadjustment() {
+        if let Some(adj) = self.feed().list.vadjustment() {
             adj.set_value((adj.value() - px).max(0.0));
         }
     }
@@ -1362,8 +1465,8 @@ impl ChatView {
     /// highlights it. Returns false when that message is not on screen — the
     /// caller then knows it has to fetch further back first.
     pub fn scroll_to_post(&self, post_id: &str) -> bool {
-        let Some(position) = (0..self.messages.n_items()).find(|&position| {
-            model_item(&self.messages, position)
+        let Some(position) = (0..self.feed().messages.n_items()).find(|&position| {
+            model_item(&self.feed().messages, position)
                 .and_then(|i| i.post_id().map(str::to_owned))
                 .as_deref()
                 == Some(post_id)
@@ -1376,7 +1479,7 @@ impl ChatView {
             grouped,
             revision,
             ..
-        }) = model_item(&self.messages, position)
+        }) = model_item(&self.feed().messages, position)
         {
             let replacement = glib::BoxedAnyObject::new(FeedItem::Post {
                 post,
@@ -1384,7 +1487,7 @@ impl ChatView {
                 highlight: true,
                 revision,
             });
-            self.messages.splice(position, 1, &[replacement]);
+            self.feed().messages.splice(position, 1, &[replacement]);
         }
         if scroll_trace_enabled() {
             tracing::warn!(
@@ -1396,10 +1499,11 @@ impl ChatView {
                 "scroll trace"
             );
         }
-        self.message_list
+        self.feed()
+            .list
             .scroll_to(position, gtk::ListScrollFlags::FOCUS, None);
 
-        let model = self.messages.clone();
+        let model = self.feed().messages.clone();
         let id = post_id.to_string();
         glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
             let Some(position) = (0..model.n_items()).find(|&position| {
@@ -1437,26 +1541,29 @@ impl ChatView {
     /// width and late media layout.
     pub fn current_anchor(&self) -> Option<(String, Option<String>)> {
         let channel_id = self.showing.borrow().clone()?;
-        if *self.pinned_to_bottom.borrow() {
+        if *self.feed().pinned_to_bottom.borrow() {
             return Some((channel_id, None));
         }
-        let target_y = self.message_list.height() as f32 * 0.30;
+        let target_y = self.feed().list.height() as f32 * 0.30;
         let mut best: Option<(String, f32)> = None;
-        self.visible_posts.borrow_mut().retain(|(post_id, weak)| {
-            let Some(widget) = weak.upgrade() else {
-                return false;
-            };
-            if !widget.is_mapped() {
-                return true;
-            }
-            if let Some(bounds) = widget.compute_bounds(&self.message_list) {
-                let distance = (bounds.y() - target_y).abs();
-                if best.as_ref().is_none_or(|(_, old)| distance < *old) {
-                    best = Some((post_id.clone(), distance));
+        self.feed()
+            .visible_posts
+            .borrow_mut()
+            .retain(|(post_id, weak)| {
+                let Some(widget) = weak.upgrade() else {
+                    return false;
+                };
+                if !widget.is_mapped() {
+                    return true;
                 }
-            }
-            true
-        });
+                if let Some(bounds) = widget.compute_bounds(&self.feed().list) {
+                    let distance = (bounds.y() - target_y).abs();
+                    if best.as_ref().is_none_or(|(_, old)| distance < *old) {
+                        best = Some((post_id.clone(), distance));
+                    }
+                }
+                true
+            });
         Some((channel_id, best.map(|(post_id, _)| post_id)))
     }
 
@@ -1464,8 +1571,8 @@ impl ChatView {
     /// This is an explicit navigation operation, not pagination compensation;
     /// normal kinetic scrolling never writes Adjustment.value.
     pub fn restore_anchor(&self, post_id: &str) -> bool {
-        let Some(position) = (0..self.messages.n_items()).find(|&position| {
-            model_item(&self.messages, position)
+        let Some(position) = (0..self.feed().messages.n_items()).find(|&position| {
+            model_item(&self.feed().messages, position)
                 .and_then(|item| item.post_id().map(str::to_owned))
                 .as_deref()
                 == Some(post_id)
@@ -1483,8 +1590,8 @@ impl ChatView {
             );
         }
         let wanted = post_id.to_string();
-        let rows = self.visible_posts.clone();
-        let Some(adjustment) = self.message_list.vadjustment() else {
+        let rows = self.feed().visible_posts.clone();
+        let Some(adjustment) = self.feed().list.vadjustment() else {
             return false;
         };
         let (epoch, epochs) = self.begin_scroll();
@@ -1492,7 +1599,7 @@ impl ChatView {
 
         let attempts = Rc::new(Cell::new(0u8));
         let started = std::time::Instant::now();
-        self.message_list.add_tick_callback(move |list, _| {
+        self.feed().list.add_tick_callback(move |list, _| {
             if epochs.get() != epoch {
                 return glib::ControlFlow::Break;
             }
@@ -1540,7 +1647,7 @@ impl ChatView {
     }
 
     fn scroll_to_newest(&self, reason: &str) {
-        let position = self.messages.n_items().saturating_sub(1);
+        let position = self.feed().messages.n_items().saturating_sub(1);
         if scroll_trace_enabled() {
             tracing::warn!(
                 target: "matras::scroll",
@@ -1550,7 +1657,7 @@ impl ChatView {
                 "scroll trace"
             );
         }
-        let Some(adjustment) = self.message_list.vadjustment() else {
+        let Some(adjustment) = self.feed().list.vadjustment() else {
             return;
         };
         let (epoch, epochs) = self.begin_scroll();
@@ -1558,7 +1665,7 @@ impl ChatView {
 
         let attempts = Rc::new(Cell::new(0u8));
         let started = std::time::Instant::now();
-        self.message_list.add_tick_callback(move |list, _| {
+        self.feed().list.add_tick_callback(move |list, _| {
             if epochs.get() != epoch {
                 return glib::ControlFlow::Break;
             }
@@ -1614,7 +1721,7 @@ impl ChatView {
         ) {
             return;
         }
-        *self.pinned_to_bottom.borrow_mut() = true;
+        *self.feed().pinned_to_bottom.borrow_mut() = true;
         self.scroll_to_newest("own-message-sent");
     }
 
@@ -1642,7 +1749,7 @@ impl ChatView {
     /// A network error should be retryable on the next adjustment change even
     /// if the reader is still close to the history edge.
     pub fn retry_older_on_next_edge_change(&self) {
-        self.pagination_armed.set(true);
+        self.feed().pagination_armed.set(true);
     }
 
     fn replace_feed(
@@ -1658,8 +1765,8 @@ impl ChatView {
             actions: actions.clone(),
         });
 
-        let old: Vec<u64> = (0..self.messages.n_items())
-            .filter_map(|position| model_item(&self.messages, position))
+        let old: Vec<u64> = (0..self.feed().messages.n_items())
+            .filter_map(|position| model_item(&self.feed().messages, position))
             .map(|item| item.fingerprint())
             .collect();
         let new: Vec<u64> = items.iter().map(FeedItem::fingerprint).collect();
@@ -1673,7 +1780,7 @@ impl ChatView {
             .map(glib::BoxedAnyObject::new)
             .collect();
         if scroll_trace_enabled() {
-            let adjustment = self.message_list.vadjustment();
+            let adjustment = self.feed().list.vadjustment();
             tracing::info!(
                 target: "matras::scroll",
                 event = "feed-splice",
@@ -1688,7 +1795,8 @@ impl ChatView {
                 "scroll trace"
             );
         }
-        self.messages
+        self.feed()
+            .messages
             .splice(prefix as u32, removed as u32, &additions);
     }
 
@@ -1711,9 +1819,9 @@ impl ChatView {
             avatars: avatars.clone(),
             actions: actions.clone(),
         });
-        let affected: Vec<(u32, FeedItem)> = (0..self.messages.n_items())
+        let affected: Vec<(u32, FeedItem)> = (0..self.feed().messages.n_items())
             .filter_map(|position| {
-                let item = model_item(&self.messages, position)?;
+                let item = model_item(&self.feed().messages, position)?;
                 item.uses_resource(key).then_some((position, item))
             })
             .collect();
@@ -1727,7 +1835,8 @@ impl ChatView {
             );
         }
         for (position, item) in affected {
-            self.messages
+            self.feed()
+                .messages
                 .splice(position, 1, &[glib::BoxedAnyObject::new(item)]);
         }
     }
@@ -1799,10 +1908,13 @@ impl ChatView {
             FeedItem::Post {
                 post: prev_post, ..
             },
-        )) = (0..self.messages.n_items()).rev().find_map(|position| {
-            model_item(&self.messages, position)
-                .and_then(|item| matches!(item, FeedItem::Post { .. }).then_some((position, item)))
-        })
+        )) = (0..self.feed().messages.n_items())
+            .rev()
+            .find_map(|position| {
+                model_item(&self.feed().messages, position).and_then(|item| {
+                    matches!(item, FeedItem::Post { .. }).then_some((position, item))
+                })
+            })
         else {
             return false;
         };
@@ -1810,7 +1922,8 @@ impl ChatView {
         let day = message::format_day(post.create_at);
         let same_day = message::format_day(prev_post.create_at) == day;
         if !same_day {
-            self.messages
+            self.feed()
+                .messages
                 .append(&glib::BoxedAnyObject::new(FeedItem::Day(day)));
         }
 
@@ -1819,7 +1932,8 @@ impl ChatView {
             avatars: avatars.clone(),
             actions: actions.clone(),
         });
-        self.messages
+        self.feed()
+            .messages
             .append(&glib::BoxedAnyObject::new(FeedItem::Post {
                 post: Rc::new(post.clone()),
                 grouped: groups_with(Some(prev_post.as_ref()), post, state),
@@ -1827,7 +1941,7 @@ impl ChatView {
                 revision: post_revision(post, state),
             }));
 
-        if *self.pinned_to_bottom.borrow() {
+        if *self.feed().pinned_to_bottom.borrow() {
             self.scroll_to_newest("live-append-while-pinned");
         }
         true
@@ -1845,8 +1959,8 @@ impl ChatView {
         avatars: &Avatars,
         actions: &MessageActions,
     ) -> bool {
-        let Some(position) = (0..self.messages.n_items()).find(|&position| {
-            model_item(&self.messages, position)
+        let Some(position) = (0..self.feed().messages.n_items()).find(|&position| {
+            model_item(&self.feed().messages, position)
                 .and_then(|item| item.post_id().map(str::to_owned))
                 .as_deref()
                 == Some(post.id.as_str())
@@ -1855,7 +1969,7 @@ impl ChatView {
         };
         let prev_post = (0..position)
             .rev()
-            .filter_map(|at| model_item(&self.messages, at))
+            .filter_map(|at| model_item(&self.feed().messages, at))
             .find_map(|item| match item {
                 FeedItem::Post { post, .. } => Some(post),
                 _ => None,
@@ -1865,7 +1979,7 @@ impl ChatView {
             avatars: avatars.clone(),
             actions: actions.clone(),
         });
-        self.messages.splice(
+        self.feed().messages.splice(
             position,
             1,
             &[glib::BoxedAnyObject::new(FeedItem::Post {
@@ -1884,13 +1998,13 @@ impl ChatView {
     /// have nothing left under it after this is a small cosmetic leftover,
     /// gone on the next full `refresh` (a channel switch, for instance).
     pub fn remove_post(&self, post_id: &str) {
-        if let Some(position) = (0..self.messages.n_items()).find(|&position| {
-            model_item(&self.messages, position)
+        if let Some(position) = (0..self.feed().messages.n_items()).find(|&position| {
+            model_item(&self.feed().messages, position)
                 .and_then(|item| item.post_id().map(str::to_owned))
                 .as_deref()
                 == Some(post_id)
         }) {
-            self.messages.remove(position);
+            self.feed().messages.remove(position);
         }
     }
 
@@ -1918,6 +2032,10 @@ impl ChatView {
             self.stack.set_visible_child_name("empty");
             return;
         };
+        // A list that already shows this channel (the one on screen, or one
+        // kept from a recent visit) is a redraw: its rows and scroll position
+        // stay, and only what changed meanwhile is spliced in.
+        let kept = self.show_feed_for(&channel_id);
 
         // A channel with no posts *yet* and a fetch in flight is loading; one
         // with no posts and nothing in flight is genuinely empty.
@@ -1957,10 +2075,10 @@ impl ChatView {
         // Whether this is a redraw of what is already on screen, as opposed
         // to arriving in a different channel — the scroll position is only
         // worth keeping in the first case.
-        let same_channel = self.showing.borrow().as_deref() == Some(channel_id.as_str());
+        let same_channel = kept;
         if !same_channel {
-            *self.pinned_to_bottom.borrow_mut() = true;
-            self.pagination_armed.set(true);
+            *self.feed().pinned_to_bottom.borrow_mut() = true;
+            self.feed().pagination_armed.set(true);
         }
         *self.showing.borrow_mut() = Some(channel_id.clone());
 
@@ -1988,9 +2106,9 @@ impl ChatView {
                 channel_id,
                 same_channel,
                 at_latest,
-                pinned = *self.pinned_to_bottom.borrow(),
+                pinned = *self.feed().pinned_to_bottom.borrow(),
                 posts = posts.len(),
-                model_items = self.messages.n_items(),
+                model_items = self.feed().messages.n_items(),
                 "scroll trace"
             );
         }
@@ -2004,7 +2122,7 @@ impl ChatView {
         // now that exists, whereas the top of the block is 60 messages of last
         // session's cache ago. A saved anchor overrides this — the caller
         // restores it right after this returns, and the later scroll wins.
-        if (at_latest || !same_channel) && *self.pinned_to_bottom.borrow() {
+        if (at_latest || !same_channel) && *self.feed().pinned_to_bottom.borrow() {
             // GtkListView owns deferred measurement of its virtual rows. Its
             // position API can target an item before layout; adjustment.upper
             // cannot and left a freshly-opened channel at its oldest message.
@@ -2398,11 +2516,33 @@ pub(super) fn pad_under(
     scroller: &gtk::ScrolledWindow,
     pinned: &Rc<RefCell<bool>>,
 ) -> gtk::WidgetPaintable {
+    let target = {
+        let list = list.downgrade();
+        let pinned = pinned.clone();
+        Rc::new(move || Some((list.upgrade()?, *pinned.borrow())))
+    };
+    let pad = feed_pad(bottom, target);
+    attach_pad(&pad.class, bottom, list, scroller);
+    pad.paintable
+}
+
+/// A padding class kept equal to the height of `bottom`, which any number of
+/// lists can carry (see [`attach_pad`]).
+pub(super) struct FeedPad {
+    pub(super) class: String,
+    /// Watches `bottom`'s size; it reports only while somebody holds it.
+    pub(super) paintable: gtk::WidgetPaintable,
+}
+
+/// `target` names the list on screen and whether it is pinned to its newest
+/// message, which a growing composer must not cover.
+pub(super) fn feed_pad(
+    bottom: &gtk::Box,
+    target: Rc<dyn Fn() -> Option<(gtk::ListView, bool)>>,
+) -> FeedPad {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let class = format!("chat-pad-{}", NEXT.fetch_add(1, Ordering::Relaxed));
-    list.add_css_class(&class);
-    scroller.vscrollbar().add_css_class(&class);
     let provider = gtk::CssProvider::new();
     if let Some(display) = gtk::gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
@@ -2415,10 +2555,9 @@ pub(super) fn pad_under(
     let height = Rc::new(Cell::new(-1));
     let update = {
         let bottom = bottom.downgrade();
-        let list = list.downgrade();
-        let pinned = pinned.clone();
+        let class = class.clone();
         move || {
-            let (Some(bottom), Some(list)) = (bottom.upgrade(), list.upgrade()) else {
+            let Some(bottom) = bottom.upgrade() else {
                 return;
             };
             let h = bottom.height();
@@ -2429,7 +2568,7 @@ pub(super) fn pad_under(
                 ".{class} {{ padding-bottom: {}px; }}",
                 h + FEED_END_GAP
             ));
-            if *pinned.borrow() {
+            if let Some((list, true)) = target() {
                 let items = list.model().map(|m| m.n_items()).unwrap_or(0);
                 scroll_list_to_newest(&list, items, "composer-resized");
             }
@@ -2439,21 +2578,40 @@ pub(super) fn pad_under(
     // property of a box does.
     let paintable = gtk::WidgetPaintable::new(Some(bottom));
     paintable.connect_invalidate_size(move |_| update());
+    FeedPad { class, paintable }
+}
 
+/// Gives a list the padding of a [`FeedPad`] and lets its scrolling lift the
+/// shadow of what floats over it.
+pub(super) fn attach_pad(
+    class: &str,
+    bottom: &gtk::Box,
+    list: &gtk::ListView,
+    scroller: &gtk::ScrolledWindow,
+) {
+    list.add_css_class(class);
+    scroller.vscrollbar().add_css_class(class);
     scroller.vadjustment().connect_value_changed({
         let bottom = bottom.downgrade();
+        let scroller = scroller.downgrade();
         move |adj| {
+            // Only the list on screen speaks for the shadow.
+            if !scroller.upgrade().is_some_and(|s| s.is_mapped()) {
+                return;
+            }
             if let Some(bottom) = bottom.upgrade() {
-                if at_live_edge(adj) {
-                    bottom.remove_css_class("scrolled-up");
-                } else {
-                    bottom.add_css_class("scrolled-up");
-                }
+                set_scrolled_up(&bottom, adj);
             }
         }
     });
-    // It reports only while somebody holds it.
-    paintable
+}
+
+fn set_scrolled_up(bottom: &gtk::Box, adj: &gtk::Adjustment) {
+    if at_live_edge(adj) {
+        bottom.remove_css_class("scrolled-up");
+    } else {
+        bottom.add_css_class("scrolled-up");
+    }
 }
 
 /// The compact composer menu keeps attachment, scheduling, and priority
@@ -2886,7 +3044,7 @@ mod tests {
         let ran = crate::gtk_test::run(|| {
             let chat = quiet_chat();
             // The composer floats over the feed rather than below it.
-            let scroller = chat.message_list.parent().expect("scroller");
+            let scroller = chat.feed().list.parent().expect("scroller");
             assert_eq!(
                 chat.edit_preview.ancestor(gtk::Overlay::static_type()),
                 scroller.parent(),
@@ -2894,8 +3052,8 @@ mod tests {
             );
             assert_eq!(
                 (
-                    chat.message_list.margin_top(),
-                    chat.message_list.margin_bottom()
+                    chat.feed().list.margin_top(),
+                    chat.feed().list.margin_bottom()
                 ),
                 (0, 0),
                 "a margin would clip the feed short of the window's bottom"

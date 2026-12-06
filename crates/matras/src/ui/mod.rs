@@ -581,6 +581,71 @@ fn participants_word(n: usize) -> &'static str {
 /// How many mentions and threads to keep in the inbox.
 const INBOX_PAGE: u32 = 25;
 
+/// Cheap stand-ins for "has this changed since it was stored": the fields a
+/// change moves, hashed, without serialising anything. A change one misses
+/// costs nothing lasting: a channel restored from the store is fetched again
+/// when it is opened.
+#[derive(Default)]
+struct StoredSignatures {
+    posts: HashMap<String, u64>,
+    users: HashMap<String, u64>,
+}
+
+impl StoredSignatures {
+    /// True, and noted as stored, when `post` differs from what was written.
+    fn post_changed(&mut self, post: &Post) -> bool {
+        let signature = post_signature(post);
+        self.posts.insert(post.id.clone(), signature) != Some(signature)
+    }
+
+    fn user_changed(&mut self, user: &User) -> bool {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (user.update_at, user.last_picture_update).hash(&mut hash);
+        let signature = hash.finish();
+        self.users.insert(user.id.clone(), signature) != Some(signature)
+    }
+}
+
+fn post_signature(post: &Post) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    (post.update_at, post.edit_at, post.delete_at, post.is_pinned).hash(&mut hash);
+    (post.reply_count, post.has_reactions).hash(&mut hash);
+    // Streamed answers replace the text without moving update_at.
+    post.message.hash(&mut hash);
+    if let Some(metadata) = &post.metadata {
+        for reaction in &metadata.reactions {
+            (&reaction.user_id, &reaction.emoji_name).hash(&mut hash);
+        }
+        metadata.acknowledgements.len().hash(&mut hash);
+        metadata.files.len().hash(&mut hash);
+    }
+    hash.finish()
+}
+
+#[cfg(test)]
+mod stored_signature_tests {
+    use super::*;
+
+    #[test]
+    fn a_snapshot_writes_a_post_once_until_it_changes() {
+        let mut stored = StoredSignatures::default();
+        let mut post = Post {
+            id: "p1".into(),
+            message: "hi".into(),
+            ..Default::default()
+        };
+        assert!(stored.post_changed(&post), "new");
+        assert!(!stored.post_changed(&post), "unchanged");
+        post.message = "hi there".into();
+        assert!(stored.post_changed(&post), "text changed");
+        post.reply_count = 1;
+        assert!(stored.post_changed(&post), "a reply");
+        assert!(!stored.post_changed(&post));
+    }
+}
+
 enum Action {
     SelectTeam(String),
     SelectChannel(String),
@@ -1532,6 +1597,7 @@ fn build_session_ui(
         loading_older: std::cell::Cell::new(false),
         snapshot_pending: std::cell::Cell::new(false),
         pruned_at: std::cell::Cell::new(None),
+        stored: RefCell::default(),
         store: RefCell::new(None),
         typing_sent_recently: std::cell::Cell::new(false),
         completion_generation: std::cell::Cell::new(0),
@@ -1864,6 +1930,9 @@ struct Ui {
     loading_older: std::cell::Cell<bool>,
     snapshot_pending: std::cell::Cell<bool>,
     pruned_at: std::cell::Cell<Option<std::time::Instant>>,
+    /// What the store already holds, as [`stored_signature`]s by id, so a
+    /// snapshot writes only the posts and users that changed since.
+    stored: RefCell<StoredSignatures>,
     /// The local message store, once it has opened.
     store: RefCell<Option<crate::store::Store>>,
     typing_sent_recently: std::cell::Cell<bool>,
@@ -2227,6 +2296,12 @@ impl Ui {
         if posts.is_empty() {
             return;
         }
+        {
+            let mut stored = self.stored.borrow_mut();
+            for post in &posts {
+                stored.posts.insert(post.id.clone(), post_signature(post));
+            }
+        }
         let Some(store) = self.store.borrow().clone() else {
             return;
         };
@@ -2306,17 +2381,29 @@ impl Ui {
         if prune {
             self.pruned_at.set(Some(std::time::Instant::now()));
         }
+        // Only what changed since the last write: every post of every
+        // channel visited, cloned on the main thread and rewritten each time,
+        // is most of what a channel switch used to cost a few seconds later.
         let (channels, members, users, posts) = {
             let st = self.state.borrow();
+            let mut stored = self.stored.borrow_mut();
             let posts: Vec<Post> = st
                 .feeds
                 .values()
-                .flat_map(|feed| feed.posts.iter().cloned())
+                .flat_map(|feed| feed.posts.iter())
+                .filter(|post| stored.post_changed(post))
+                .cloned()
+                .collect();
+            let users: Vec<User> = st
+                .users
+                .values()
+                .filter(|user| stored.user_changed(user))
+                .cloned()
                 .collect();
             (
                 st.channels.values().cloned().collect::<Vec<_>>(),
                 st.memberships.values().cloned().collect::<Vec<_>>(),
-                st.users.values().cloned().collect::<Vec<_>>(),
+                users,
                 posts,
             )
         };
@@ -2327,11 +2414,15 @@ impl Ui {
                 if let Err(e) = store.save_channels(channels, members).await {
                     tracing::warn!(error = %e, "could not store the channel list");
                 }
-                if let Err(e) = store.save_users(users).await {
-                    tracing::warn!(error = %e, "could not store the users");
+                if !users.is_empty() {
+                    if let Err(e) = store.save_users(users).await {
+                        tracing::warn!(error = %e, "could not store the users");
+                    }
                 }
-                if let Err(e) = store.save_posts(posts).await {
-                    tracing::warn!(error = %e, "could not store the messages");
+                if !posts.is_empty() {
+                    if let Err(e) = store.save_posts(posts).await {
+                        tracing::warn!(error = %e, "could not store the messages");
+                    }
                 }
                 // Occasionally, not on every write: switching channels
                 // writes a snapshot each time, and scanning every post to
