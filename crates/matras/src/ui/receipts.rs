@@ -145,10 +145,10 @@ fn mark(readers: &HashMap<String, i64>, at: i64) -> Option<(&'static str, bool, 
     }
     let read = readers.values().filter(|&&pos| pos >= at).count();
     let tooltip = match (total, read) {
-        (1, 0) => "Отправлено, не прочитано".to_string(),
-        (1, _) => "Прочитано".to_string(),
-        (_, 0) => "Отправлено, пока никто не прочитал".to_string(),
-        _ => "Кто прочитал — нажмите".to_string(),
+        (1, 0) => "Sent, not read".to_string(),
+        (1, _) => "Read".to_string(),
+        (_, 0) => "Sent, no one has read it yet".to_string(),
+        _ => "Click to see who read it".to_string(),
     };
     Some(if read == 0 {
         ("✓", false, tooltip)
@@ -244,13 +244,13 @@ fn show_readers(
                 label
             };
             if !read.is_empty() {
-                list.append(&heading("Прочитали"));
+                list.append(&heading("Read by"));
                 for who in &read {
                     list.append(&line(who, false));
                 }
             }
             if !unread.is_empty() {
-                list.append(&heading("Не прочитали"));
+                list.append(&heading("Not read by"));
                 for who in &unread {
                     list.append(&line(who, true));
                 }
@@ -436,7 +436,7 @@ mod tests {
         readers.insert("bob".into(), 200);
         assert_eq!(mark(&readers, 200).map(|m| (m.0, m.1)), Some(("✓✓", true)));
         readers.insert("ann".into(), 0);
-        assert_eq!(mark(&readers, 200).unwrap().2, "Кто прочитал — нажмите");
+        assert_eq!(mark(&readers, 200).unwrap().2, "Click to see who read it");
         assert_eq!(mark(&HashMap::new(), 200), None, "no one else here");
     }
 

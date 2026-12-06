@@ -154,17 +154,17 @@ impl CallStage {
         };
 
         // --- header
-        let title = adw::WindowTitle::new("Звонок", "");
+        let title = adw::WindowTitle::new("Call", "");
         let header = adw::HeaderBar::builder().title_widget(&title).build();
         let minimize = gtk::Button::builder()
             .icon_name("view-restore-symbolic")
-            .tooltip_text("Свернуть в чат (Esc)")
+            .tooltip_text("Back to Chat (Esc)")
             .build();
         minimize.connect_clicked(act(StageAction::Minimize));
         header.pack_start(&minimize);
         // The meeting code, as the web client's chip: a click copies the link.
         let link = gtk::Button::builder()
-            .tooltip_text("Скопировать ссылку на встречу")
+            .tooltip_text("Copy Meeting Link")
             .visible(false)
             .build();
         link.add_css_class("flat");
@@ -181,13 +181,13 @@ impl CallStage {
         let menu = gtk::gio::Menu::new();
         let more = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
-            .tooltip_text("Ещё")
+            .tooltip_text("More")
             .menu_model(&menu)
             .build();
         header.pack_end(&more);
         let side_button = gtk::ToggleButton::builder()
             .icon_name("sidebar-show-right-symbolic")
-            .tooltip_text("Боковая панель")
+            .tooltip_text("Sidebar")
             .visible(false)
             .build();
         header.pack_end(&side_button);
@@ -231,20 +231,20 @@ impl CallStage {
         tiles.append(&grid_scroller);
         let overlay = gtk::Overlay::builder().child(&tiles).build();
 
-        let banner = adw::Banner::new("Переподключение…");
+        let banner = adw::Banner::new("Reconnecting…");
 
         // --- controls
-        let mute = control("microphone-disabled-symbolic", "Включить микрофон");
+        let mute = control("microphone-disabled-symbolic", "Unmute Microphone");
         mute.connect_clicked(act(StageAction::Mute));
-        let camera = control("camera-web-symbolic", "Включить камеру");
+        let camera = control("camera-web-symbolic", "Turn On Camera");
         camera.connect_clicked(act(StageAction::Camera));
-        let screen = control("video-display-symbolic", "Показать экран");
+        let screen = control("video-display-symbolic", "Share Screen");
         screen.connect_clicked(act(StageAction::Screen));
         #[cfg(not(feature = "video"))]
         for hidden in [&camera, &screen] {
             hidden.set_visible(false);
         }
-        let hand = control("hand-openyay-symbolic", "Поднять руку");
+        let hand = control("hand-openyay-symbolic", "Raise Hand");
         super::call_dock::apply_named_icon(&hand, "hand-openyay-symbolic");
         hand.connect_clicked(act(StageAction::Hand));
         let reactions = gtk::Box::builder().spacing(2).build();
@@ -260,13 +260,13 @@ impl CallStage {
         }
         let react = gtk::MenuButton::builder()
             .icon_name("face-smile-symbolic")
-            .tooltip_text("Реакция")
+            .tooltip_text("Reaction")
             .valign(gtk::Align::Center)
             .popover(&gtk::Popover::builder().child(&reactions).build())
             .build();
         react.add_css_class("circular");
         react.add_css_class("gomon-control");
-        let leave = control("call-stop-symbolic", "Выйти из звонка");
+        let leave = control("call-stop-symbolic", "Leave Call");
         leave.add_css_class("destructive-action");
         leave.connect_clicked(act(StageAction::Leave));
 
@@ -373,8 +373,8 @@ impl CallStage {
         // The stage's own menu items, first; extensions add sections after.
         // Kept off the control bar so it fits a phone.
         let own = gtk::gio::Menu::new();
-        own.append(Some("Сетка / крупный план"), Some("call.layout"));
-        own.append(Some("Завершить для всех"), Some("call.end-for-all"));
+        own.append(Some("Grid / Spotlight"), Some("call.layout"));
+        own.append(Some("End for Everyone"), Some("call.end-for-all"));
         stage.menu.append_section(None, &own);
         let layout = gtk::gio::SimpleAction::new("layout", None);
         layout.connect_activate({
@@ -520,9 +520,9 @@ impl CallStage {
                 "audio-input-microphone-symbolic"
             },
             if view.muted {
-                "Включить микрофон"
+                "Unmute Microphone"
             } else {
-                "Выключить микрофон"
+                "Mute Microphone"
             },
         );
         set_on(
@@ -530,9 +530,9 @@ impl CallStage {
             view.camera,
             "camera-web-symbolic",
             if view.camera {
-                "Выключить камеру"
+                "Turn Off Camera"
             } else {
-                "Включить камеру"
+                "Turn On Camera"
             },
         );
         set_on(
@@ -540,9 +540,9 @@ impl CallStage {
             view.screen,
             "video-display-symbolic",
             if view.screen {
-                "Остановить показ экрана"
+                "Stop Sharing Screen"
             } else {
-                "Показать экран"
+                "Share Screen"
             },
         );
         set_on(
@@ -550,9 +550,9 @@ impl CallStage {
             view.hand,
             "hand-openyay-symbolic",
             if view.hand {
-                "Опустить руку"
+                "Lower Hand"
             } else {
-                "Поднять руку"
+                "Raise Hand"
             },
         );
         self.hand.set_visible(view.can_hand);
@@ -746,7 +746,7 @@ impl CallStage {
         if t.muted && !t.screen {
             let muted = gtk::Image::from_icon_name("microphone-disabled-symbolic");
             muted.add_css_class("video-pip-name");
-            muted.set_tooltip_text(Some("Микрофон выключен"));
+            muted.set_tooltip_text(Some("Microphone off"));
             badges.append(&muted);
         }
         overlay.add_overlay(&badges);
@@ -756,9 +756,9 @@ impl CallStage {
             .height_request(height)
             .overflow(gtk::Overflow::Hidden)
             .tooltip_text(if self.pinned.borrow().as_deref() == Some(t.key.as_str()) {
-                "Открепить"
+                "Unpin"
             } else {
-                "Закрепить крупно"
+                "Pin Large"
             })
             .build();
         frame.add_css_class("gomon-tile");

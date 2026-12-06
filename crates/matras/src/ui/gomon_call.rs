@@ -124,13 +124,13 @@ impl Ui {
         };
         if let Some(active) = active {
             if active != channel_id {
-                self.toast("Вы уже в звонке.");
+                self.toast("You are already in a call.");
             }
             self.select_channel(active);
             return;
         }
         if !gomon {
-            self.toast("Звонки на этом сервере не включены.");
+            self.toast("Calls are not enabled on this server.");
             return;
         }
         if JOINING.replace(true) {
@@ -157,7 +157,7 @@ impl Ui {
                     Err(e) => {
                         tracing::warn!(error = %e, "could not join the call");
                         ui.toast(&format!(
-                            "Не удалось подключиться к звонку: {}",
+                            "Could not connect to the call: {}",
                             human_error(&e)
                         ));
                     }
@@ -183,7 +183,7 @@ impl Ui {
             Ok(audio) => audio,
             Err(e) => {
                 tracing::warn!(error = %e, "audio failed to start; leaving the call");
-                self.toast(&format!("Нет звука для звонка: {e}"));
+                self.toast(&format!("No audio for the call: {e}"));
                 runtime::spawn(async move { session.leave().await }, |_| {});
                 return;
             }
@@ -366,7 +366,7 @@ impl Ui {
                         }
                     }
                     Err(e) => ui.toast(&format!(
-                        "Не удалось включить микрофон: {}",
+                        "Could not unmute the microphone: {}",
                         human_error(&e)
                     )),
                 },
@@ -375,7 +375,7 @@ impl Ui {
             runtime::spawn(async move { session.mute().await }, move |result| {
                 if let Err(e) = result {
                     ui.toast(&format!(
-                        "Не удалось выключить микрофон: {}",
+                        "Could not mute the microphone: {}",
                         human_error(&e)
                     ));
                 }
@@ -445,7 +445,7 @@ impl Ui {
                         }
                         ui.refresh_call_ui();
                     }
-                    Err(e) => ui.toast(&format!("Не удалось показать экран: {e}")),
+                    Err(e) => ui.toast(&format!("Could not share the screen: {e}")),
                 }
             },
         );
@@ -492,7 +492,7 @@ impl Ui {
                         }
                         ui.refresh_call_ui();
                     }
-                    Err(e) => ui.toast(&format!("Не удалось включить камеру: {e}")),
+                    Err(e) => ui.toast(&format!("Could not turn on the camera: {e}")),
                 }
             },
         );
@@ -519,7 +519,7 @@ impl Ui {
             async move { session.raise_hand(raise).await },
             move |result| {
                 if let Err(e) = result {
-                    ui.toast(&format!("Не получилось: {}", human_error(&e)));
+                    ui.toast(&format!("That did not work: {}", human_error(&e)));
                 }
             },
         );
@@ -534,10 +534,7 @@ impl Ui {
             async move { session.react(&reaction).await },
             move |result| {
                 if let Err(e) = result {
-                    ui.toast(&format!(
-                        "Не удалось отправить реакцию: {}",
-                        human_error(&e)
-                    ));
+                    ui.toast(&format!("Could not send the reaction: {}", human_error(&e)));
                 }
             },
         );
@@ -567,7 +564,7 @@ impl Ui {
             },
             move |result| {
                 if let Err(e) = result {
-                    ui.toast(&format!("Не получилось: {}", human_error(&e)));
+                    ui.toast(&format!("That did not work: {}", human_error(&e)));
                 }
             },
         );
@@ -593,9 +590,9 @@ impl Ui {
             return;
         };
         let title = if kind == "screen" {
-            "Вы — экран"
+            "You (screen)"
         } else {
-            "Вы"
+            "You"
         };
         // Our own screen is not worth a corner of the window — we are
         // looking at it — but it is a tile on the stage.
@@ -620,7 +617,7 @@ impl Ui {
                 return menu.clone();
             }
             let menu = gtk::gio::Menu::new();
-            self.stage.menu().append_section(Some("Устройства"), &menu);
+            self.stage.menu().append_section(Some("Devices"), &menu);
             for name in ["mic", "speakers", "camera-device"] {
                 let action = gtk::gio::SimpleAction::new_stateful(
                     name,
@@ -647,7 +644,7 @@ impl Ui {
         section.remove_all();
         let list = |title: &str, action: &str, items: Vec<(String, String)>| {
             let sub = gtk::gio::Menu::new();
-            sub.append(Some("По умолчанию"), Some(&format!("call.{action}::")));
+            sub.append(Some("Default"), Some(&format!("call.{action}::")));
             for (label, value) in items {
                 let item = gtk::gio::MenuItem::new(Some(&label), None);
                 item.set_action_and_target_value(
@@ -671,10 +668,10 @@ impl Ui {
             cameras = cameras.len(),
             "devices"
         );
-        list("Микрофон", "mic", mics);
-        list("Динамик", "speakers", speakers);
+        list("Microphone", "mic", mics);
+        list("Speaker", "speakers", speakers);
         if cfg!(feature = "video") {
-            list("Камера", "camera-device", cameras);
+            list("Camera", "camera-device", cameras);
         }
     }
 
@@ -712,7 +709,7 @@ impl Ui {
                 .map(|c| c.audio.switch(d.mic.as_deref(), d.speakers.as_deref()))
         });
         if let Some(Err(e)) = result {
-            self.toast(&format!("Не удалось переключить устройство: {e}"));
+            self.toast(&format!("Could not switch the device: {e}"));
         }
     }
 
@@ -731,7 +728,7 @@ impl Ui {
     pub(super) fn stage_action(self: &Rc<Self>, action: StageAction) {
         match action {
             StageAction::Minimize => self.set_stage_open(false),
-            StageAction::LinkCopied => self.toast("Ссылка на встречу скопирована"),
+            StageAction::LinkCopied => self.toast("Meeting link copied"),
             StageAction::Mute => self.toggle_mute(),
             StageAction::Camera => self.toggle_camera(),
             StageAction::Screen => self.toggle_screen(),
@@ -779,7 +776,7 @@ impl Ui {
             let me = st.display_name(&st.me);
             let mut tiles = vec![Tile {
                 key: "local:camera".into(),
-                name: format!("{me} (вы)"),
+                name: format!("{me} (you)"),
                 user_id: Some(st.me.id.clone()),
                 feed: locals.get("camera").map(|(f, _)| f.clone()),
                 screen: false,
@@ -791,7 +788,7 @@ impl Ui {
             if let Some((feed, _)) = locals.get("screen") {
                 tiles.push(Tile {
                     key: "local:screen".into(),
-                    name: "Ваш экран".into(),
+                    name: "Your screen".into(),
                     user_id: None,
                     feed: Some(feed.clone()),
                     screen: true,
@@ -821,7 +818,7 @@ impl Ui {
                 if let Some(view) = feeds.get(&screen).filter(|_| peer.screen) {
                     tiles.push(Tile {
                         key: screen,
-                        name: format!("{} — экран", peer.name),
+                        name: format!("{} (screen)", peer.name),
                         user_id: peer.picture(),
                         feed: Some(view.feed()),
                         screen: true,
@@ -835,14 +832,11 @@ impl Ui {
             let channel = st
                 .channel(&call.channel_id)
                 .map(|c| st.channel_title(c))
-                .unwrap_or_else(|| "Звонок".to_string());
+                .unwrap_or_else(|| "Call".to_string());
             let snapshot = call.session.snapshot();
             let people = match call.people.len() + 1 {
-                1 => "Только вы".to_string(),
-                n => format!(
-                    "{n} {}",
-                    super::plural_ru(n, "участник", "участника", "участников")
-                ),
+                1 => "Only you".to_string(),
+                n => format!("{n} {}", super::participants_word(n)),
             };
             StageView {
                 title: channel,
@@ -886,7 +880,7 @@ impl Ui {
             (false, _, true) => self.drop_video(&key),
             (true, Some(track), false) => {
                 let title = if screen {
-                    format!("{name} — экран")
+                    format!("{name} (screen)")
                 } else {
                     name
                 };
@@ -899,7 +893,7 @@ impl Ui {
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, "could not show a remote video");
-                        self.toast(&format!("Не удалось показать видео: {e}"));
+                        self.toast(&format!("Could not show the video: {e}"));
                     }
                 }
             }
@@ -1061,7 +1055,7 @@ impl Ui {
                 self.gomon_server(msg);
             }
             CallUpdate::Snapshot(call) => self.apply_snapshot(&mine, *call),
-            CallUpdate::Error(e) => self.toast(&format!("Ошибка звонка: {e}")),
+            CallUpdate::Error(e) => self.toast(&format!("Call error: {e}")),
             CallUpdate::Ended(reason) => match reason {
                 // Our own leave; the state is already gone.
                 DisconnectReason::ClientInitiated => {}
@@ -1069,15 +1063,15 @@ impl Ui {
                 DisconnectReason::SignalClose
                 | DisconnectReason::ConnectionTimeout
                 | DisconnectReason::MediaFailure => {
-                    self.end_locally(Some("Связь со звонком потеряна."))
+                    self.end_locally(Some("Lost the connection to the call."))
                 }
                 DisconnectReason::ParticipantRemoved => {
-                    self.end_locally(Some("Вас удалили из звонка."))
+                    self.end_locally(Some("You were removed from the call."))
                 }
                 DisconnectReason::DuplicateIdentity => {
-                    self.end_locally(Some("Вы подключились к этому звонку с другого устройства."))
+                    self.end_locally(Some("You joined this call from another device."))
                 }
-                _ => self.end_locally(Some("Звонок завершён.")),
+                _ => self.end_locally(Some("The call has ended.")),
             },
         }
     }
@@ -1290,20 +1284,20 @@ impl Ui {
             old.dialog.force_close();
         }
         let inviter = if inviter.is_empty() {
-            "Кто-то".to_string()
+            "Someone".to_string()
         } else {
             inviter
         };
         let dialog = adw::AlertDialog::builder()
-            .heading("Входящий звонок")
-            .body(format!("{inviter} звонит вам"))
+            .heading("Incoming Call")
+            .body(format!("{inviter} is calling you"))
             .close_response("decline")
             .default_response("accept")
             .build();
         dialog.add_responses(&[
-            ("decline", "Отклонить"),
-            ("audio", "Только звук"),
-            ("accept", "Принять"),
+            ("decline", "Decline"),
+            ("audio", "Audio Only"),
+            ("accept", "Accept"),
         ]);
         dialog.set_response_appearance("decline", adw::ResponseAppearance::Destructive);
         dialog.set_response_appearance("accept", adw::ResponseAppearance::Suggested);
@@ -1321,19 +1315,19 @@ impl Ui {
         });
 
         if let Some(app) = self.window.application() {
-            let notification = gtk::gio::Notification::new(&format!("{inviter} звонит"));
-            notification.set_body(Some("Входящий звонок"));
+            let notification = gtk::gio::Notification::new(&format!("{inviter} is calling"));
+            notification.set_body(Some("Incoming Call"));
             // Urgent stays on screen until answered; the category is the
             // standard one for a ringing call, as GNOME Calls and phosh use.
             notification.set_priority(gtk::gio::NotificationPriority::Urgent);
             notification.set_category(Some("call.incoming"));
             notification.add_button_with_target_value(
-                "Принять",
+                "Accept",
                 "app.join-call",
                 Some(&invitation_id.to_variant()),
             );
             notification.add_button_with_target_value(
-                "Отклонить",
+                "Decline",
                 "app.dismiss-call",
                 Some(&invitation_id.to_variant()),
             );
@@ -1417,7 +1411,7 @@ impl Ui {
         }
         let missed = incoming;
         if let Some(app) = self.window.application() {
-            let notification = gtk::gio::Notification::new("Пропущенный звонок");
+            let notification = gtk::gio::Notification::new("Missed Call");
             notification.set_body(Some(&missed.inviter));
             notification.set_category(Some("call.unanswered"));
             if !missed.channel_id.is_empty() {
@@ -1458,9 +1452,9 @@ impl Ui {
             async move {
                 let reply =
                     gomon::plugin::invitation(&client, &id, InvitationAction::Accept).await?;
-                let join_url = reply
-                    .join_url
-                    .ok_or_else(|| gomon::GomonError::Protocol("приглашение уже закрыто".into()))?;
+                let join_url = reply.join_url.ok_or_else(|| {
+                    gomon::GomonError::Protocol("the invitation is already closed".into())
+                })?;
                 CallSession::join(&client, &join_url, device_id()).await
             },
             move |result| {
@@ -1468,7 +1462,7 @@ impl Ui {
                 match result {
                     Ok(session) => ui.call_joined(session, channel_id, camera),
                     Err(e) => ui.toast(&format!(
-                        "Не удалось подключиться к звонку: {}",
+                        "Could not connect to the call: {}",
                         human_error(&e)
                     )),
                 }
