@@ -40,8 +40,8 @@ package() {
     rsvg-convert -w $s -h $s -o "$B/files/share/icons/hicolor/${s}x${s}/apps/$APP_ID.png" \
       "$R/data/icons/hicolor/scalable/apps/$APP_ID.svg"
   done
-  install -Dm644 "$R/data/icons/hicolor/symbolic/apps/$APP_ID-symbolic.svg" \
-    "$B/files/share/icons/hicolor/symbolic/apps/$APP_ID-symbolic.svg"
+  # No SVG icons in the export: flatpak build-export checks icons through glycin, which has no
+  # SVG loader in the GNOME 49/50 SDKs (same note as upstream's manifest).
   mapfile -t FINISH < <(finish_args)
   flatpak build-finish "$B" --command="$APP_BIN" "${FINISH[@]}"
   ostree init --mode=archive-z2 --repo="$REPO"
