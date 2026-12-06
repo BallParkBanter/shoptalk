@@ -165,6 +165,14 @@ pub fn state() -> SharedState {
         )]),
     );
 
+    // `MATRAS_DEMO_BUSY=1`: General and Design Crit get sixty messages each,
+    // so switching between busy channels can be timed without a server.
+    if std::env::var_os("MATRAS_DEMO_BUSY").is_some() {
+        for id in ["c-general", "c-design"] {
+            st.feeds.insert(id.into(), busy_feed(id));
+        }
+    }
+
     // A thread hanging off p-5, so the right-hand panel has something real to
     // show, and an inbox with one mention and one followed thread.
     st.threads.insert(
@@ -425,6 +433,31 @@ fn dev_channel_feed() -> ChannelFeed {
         BASE + 1_900_000,
     ));
 
+    feed(posts)
+}
+
+/// Sixty ordinary messages from four people over two days, with the kinds
+/// of text a real channel has: plain lines, markdown, code and links.
+fn busy_feed(channel: &str) -> ChannelFeed {
+    const AUTHORS: [&str; 4] = ["u-lena", "u-mikk", "u-sara", "u-me"];
+    const TEXTS: [&str; 5] = [
+        "Deploy is green on staging, moving on to the migration.",
+        "Two things:\n\n- **retry** the upload on a 502\n- keep the *old* token until the new one works",
+        "Logs from last night: `connection reset by peer` every 90 s, see [the dashboard](https://example.com/d).",
+        "```sh\ncargo test --workspace -- --nocapture\n```\nPasses here, can you try it on yours?",
+        "Sounds good. I will pick this up after lunch and post an update in this thread.",
+    ];
+    let posts = (0..60)
+        .map(|i| {
+            post(
+                &format!("{channel}-busy-{i}"),
+                channel,
+                AUTHORS[(i / 2) % AUTHORS.len()],
+                TEXTS[i % TEXTS.len()],
+                BASE - 30 * 3_600_000 + i as Millis * 1_200_000,
+            )
+        })
+        .collect();
     feed(posts)
 }
 
