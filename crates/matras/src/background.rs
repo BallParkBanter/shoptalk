@@ -81,7 +81,10 @@ pub fn register_autostart(app: &adw::Application, on: bool) {
             return;
         };
         let options = glib::VariantDict::new(None);
-        options.insert("reason", "Получать сообщения и звонки, пока окно закрыто");
+        options.insert(
+            "reason",
+            "Receive messages and calls while the window is closed",
+        );
         options.insert("autostart", on);
         options.insert("commandline", AUTOSTART_COMMAND.to_vec());
         options.insert("dbus-activatable", false);
