@@ -107,7 +107,10 @@ impl ChannelSidebar {
         let app_section = gtk::gio::Menu::new();
         app_section.append(Some("Preferences"), Some("win.preferences"));
         app_section.append(Some("Keyboard Shortcuts"), Some("win.show-help-overlay"));
-        app_section.append(Some("About Matras"), Some("app.about"));
+        app_section.append(
+            Some(concat!("About ", env!("NURA_APP_NAME"))),
+            Some("app.about"),
+        );
         app_section.append(Some("Quit"), Some("app.quit"));
         menu.append_section(None, &app_section);
 
@@ -276,7 +279,7 @@ impl ChannelSidebar {
             .as_ref()
             .and_then(|id| st.teams.iter().find(|t| &t.id == id))
             .map(|t| t.display_name.clone())
-            .unwrap_or_else(|| "Matras".to_string());
+            .unwrap_or_else(|| crate::APP_NAME.to_string());
         self.title.set_text(&team_name);
 
         // What every row depends on but no row owns: the naming style decides

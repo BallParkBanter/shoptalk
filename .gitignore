@@ -9,3 +9,5 @@
 /subprojects/
 /.android-tools/
 /apks/
+/dist/
+/build/

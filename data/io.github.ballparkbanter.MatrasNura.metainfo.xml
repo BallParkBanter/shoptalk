@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application" xmlns="https://specifications.freedesktop.org/metainfo/1.0">
+  <id>io.github.ballparkbanter.MatrasNura</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Matras Nura</name>
+  <summary>Mattermost chat, threads and calls, based on Matras</summary>
+  <developer id="io.github.ballparkbanter">
+    <name>Bo Bray</name>
+  </developer>
+
+  <description>
+    <p>
+      A Mattermost client for the Nura phone. It is a fork of Matras by Anton
+      Palgunov (https://altlinux.space/toxblh/matras), kept close to upstream,
+      with changes for a phone: a channel menu instead of a crowded header,
+      English call screens and faster switching between conversations.
+    </p>
+    <p>
+      On its first start it brings over the account and settings of Matras
+      (ru.toxblh.Matras) if that is installed, without changing it.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.ballparkbanter.MatrasNura.desktop</launchable>
+  <url type="homepage">https://gitea.apps.bray.house/bobray/matras-nura</url>
+  <url type="bugtracker">https://gitea.apps.bray.house/bobray/matras-nura/issues</url>
+  <url type="vcs-browser">https://gitea.apps.bray.house/bobray/matras-nura</url>
+
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+    <content_attribute id="social-audio">intense</content_attribute>
+  </content_rating>
+
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>touch</control>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+
+  <releases>
+    <release version="0.1.0" date="2026-12-06">
+      <description>
+        <p>First build of our own copy of Matras 1.2.1, under its own name. It signs in with the account Matras already has, keeps the last four conversations ready, opens a channel without popping the keyboard, and shows the call screens in English.</p>
+      </description>
+    </release>
+  </releases>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#99c1f1</color>
+    <color type="primary" scheme_preference="dark">#1a5fb4</color>
+  </branding>
+</component>

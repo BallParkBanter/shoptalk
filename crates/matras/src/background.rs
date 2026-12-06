@@ -66,7 +66,7 @@ pub fn set_autostart(app: &adw::Application, on: bool) {
 }
 
 /// What the login session runs: connect, show nothing.
-const AUTOSTART_COMMAND: [&str; 2] = ["matras", "--background"];
+const AUTOSTART_COMMAND: [&str; 2] = [env!("NURA_APP_BIN"), "--background"];
 
 /// Tells the desktop to start us at login, or not. Run on every start, so a
 /// setting changed while the desktop was not listening still lands.
@@ -121,7 +121,8 @@ pub fn register_autostart(app: &adw::Application, on: bool) {
             fs::write(
                 &entry,
                 format!(
-                    "[Desktop Entry]\nType=Application\nName=Matras\nIcon={}\nExec={}\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
+                    "[Desktop Entry]\nType=Application\nName={}\nIcon={}\nExec={}\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
+                    crate::APP_NAME,
                     crate::APP_ID,
                     AUTOSTART_COMMAND.join(" "),
                 ),
