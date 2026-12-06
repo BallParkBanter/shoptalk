@@ -172,7 +172,9 @@ has anything (code: `crates/matras/src/nura_import.rs`):
    that gnome-keyring's Secret portal keeps for that app id in the login keyring
    (`xdg:schema=org.freedesktop.portal.Secret`, `app_id=ru.toxblh.Matras`). The new app reads
    that key over the Secret Service, opens the old file read-only, and stores each server and
-   token in its **own** keyring. An old copy that ran outside a Flatpak is read from the host
+   token in its **own** keyring. It uses the service's `SearchItems` + `GetSecrets` calls, not
+   per-item calls: gnome-keyring 51 answers "Object does not exist" for any portal key created
+   since the daemon last started (seen in the Nura VM on 2026-12-06), while `GetSecrets` works. An old copy that ran outside a Flatpak is read from the host
    Secret Service instead.
 
 Rules: copy only (the old app's folder is mounted read-only, so it cannot be changed even by
@@ -187,7 +189,10 @@ Risks and limits:
 * Any Flatpak app allowed to talk to `org.freedesktop.secrets` can read the login keyring like
   this; the import uses no permission Matras did not already have, except the read-only view of
   the old app's folder.
-* If the login keyring is locked at the first start, gnome-keyring may ask to unlock it.
+* If the login keyring is locked at the first start, the token step fails quietly and is
+  retried on the next two starts (no password prompt is shown).
+* The old app's key crosses the session bus once in a "plain" Secret Service session (the same
+  as `secret-tool lookup`). Only processes of Bo's own login can see that bus.
 * Copying the message store while the old app is writing could give a torn copy. It is only a
   cache of the server: if it is unreadable the app resyncs. Close the old app first to be safe.
 * If gnome-keyring changes how its portal stores app keys, the token step finds nothing and Bo
