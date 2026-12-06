@@ -1,6 +1,6 @@
 //! The channel sidebar: an account/team switcher in the header, the list below.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -204,12 +204,26 @@ impl ChannelSidebar {
         widget.add_bottom_bar(dock);
 
         let updating = Rc::new(RefCell::new(false));
+        let on_select = Rc::new(on_select);
+        // Selections the person made (not the sidebar's own redraws), counted
+        // so the tap watch can tell whether a tap was handled.
+        let selections = Rc::new(Cell::new(0u64));
         list.connect_row_selected({
             let updating = updating.clone();
+            let on_select = on_select.clone();
+            let selections = selections.clone();
             move |_, row| {
+                tracing::info!(
+                    target: "shoptalk::taps",
+                    event = "row-selected",
+                    channel = row.and_then(|r| unsafe { r.data::<String>("channel-id") })
+                        .map(|id| unsafe { id.as_ref() }.clone()),
+                    updating = *updating.borrow(),
+                );
                 if *updating.borrow() {
                     return;
                 }
+                selections.set(selections.get() + 1);
                 if let Some(row) = row {
                     if let Some(id) = unsafe { row.data::<String>("channel-id") } {
                         on_select(unsafe { id.as_ref() }.clone());
@@ -217,6 +231,7 @@ impl ChannelSidebar {
                 }
             }
         });
+        list.add_controller(tap_watch(&updating, on_select, &selections));
 
         ChannelSidebar {
             widget,
@@ -565,6 +580,98 @@ fn clear_selection_if_return(list: &gtk::ListBox, collapsed: bool, showing_conte
     if should_clear_selection_on_return(collapsed, showing_content) {
         list.unselect_all();
     }
+}
+
+/// Makes sure a tap on a channel row opens it, whatever GtkListBox made of it.
+///
+/// GtkListBox opens a row only if the release lands on the same row widget as
+/// the press, and only on a single press. Three ways a real tap did nothing:
+/// the sidebar rebuilt that row between press and release (its unread badge
+/// changed, which is likeliest for the row that just lit up); a second tap
+/// within the double-click time, which on a touchscreen toggles the row's
+/// selection off instead of opening it; and a tap on the row that is already
+/// selected, which changes no selection. Right after the list has handled a
+/// release, this checks that the row under the finger is the selected one and
+/// that it was opened, and opens it if not. It never takes the tap from the
+/// list, and a drag (a scroll) has no release here, so it changes nothing.
+///
+/// `RUST_LOG=shoptalk::taps=info` logs every press, release and selection with
+/// its time and row, to find taps that go missing on a real phone
+/// (shoptalk #4).
+fn tap_watch(
+    updating: &Rc<RefCell<bool>>,
+    on_select: Rc<impl Fn(String) + 'static>,
+    selections: &Rc<Cell<u64>>,
+) -> gtk::GestureClick {
+    let click = gtk::GestureClick::new();
+    click.set_button(gtk::gdk::BUTTON_PRIMARY);
+    let row_id = |gesture: &gtk::GestureClick, y: f64| -> Option<String> {
+        let list = gesture.widget().and_downcast::<gtk::ListBox>()?;
+        let row = list.row_at_y(y as i32)?;
+        unsafe { row.data::<String>("channel-id") }.map(|id| unsafe { id.as_ref() }.clone())
+    };
+    let pressed: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
+    let pressed_row: Rc<RefCell<Option<String>>> = Rc::default();
+    click.connect_pressed({
+        let pressed = pressed.clone();
+        let pressed_row = pressed_row.clone();
+        let selections = selections.clone();
+        move |gesture, n_press, x, y| {
+            let row = row_id(gesture, y);
+            tracing::info!(target: "shoptalk::taps", event = "pressed", n_press, x, y,
+                touch = gesture.current_event_device().is_some_and(|d| d.source() == gtk::gdk::InputSource::Touchscreen),
+                row = row.clone());
+            pressed.set(Some((selections.get(), n_press as u32)));
+            pressed_row.replace(row);
+        }
+    });
+    click.connect_released({
+        let updating = updating.clone();
+        let selections = selections.clone();
+        move |gesture, n_press, x, y| {
+            let row = row_id(gesture, y);
+            tracing::info!(target: "shoptalk::taps", event = "released", n_press, x, y, row = row.clone());
+            let (Some((before, _)), Some(id)) = (pressed.take(), row) else {
+                return;
+            };
+            // The finger moved to another row: not a tap on either.
+            if pressed_row.take().as_deref() != Some(id.as_str()) {
+                return;
+            }
+            let Some(list) = gesture.widget().and_downcast::<gtk::ListBox>() else {
+                return;
+            };
+            let updating = updating.clone();
+            let selections = selections.clone();
+            let on_select = on_select.clone();
+            // After the list's own release handling, which runs after this.
+            gtk::glib::idle_add_local_once(move || {
+                let selected = list
+                    .selected_row()
+                    .and_then(|r| unsafe { r.data::<String>("channel-id") }.map(|v| unsafe { v.as_ref() }.clone()));
+                if selections.get() != before && selected.as_deref() == Some(id.as_str()) {
+                    return;
+                }
+                tracing::info!(target: "shoptalk::taps", event = "tap-rescued", row = id.clone(),
+                    selected = selected, selection_changed = selections.get() != before);
+                let mut i = 0;
+                while let Some(row) = list.row_at_index(i) {
+                    if unsafe { row.data::<String>("channel-id") }.is_some_and(|v| unsafe { v.as_ref() } == &id) {
+                        *updating.borrow_mut() = true;
+                        list.select_row(Some(&row));
+                        *updating.borrow_mut() = false;
+                        break;
+                    }
+                    i += 1;
+                }
+                on_select(id);
+            });
+        }
+    });
+    click.connect_cancel(|_, sequence| {
+        tracing::info!(target: "shoptalk::taps", event = "cancelled", touch = sequence.is_some());
+    });
+    click
 }
 
 /// The status dot drawn over your own avatar.
