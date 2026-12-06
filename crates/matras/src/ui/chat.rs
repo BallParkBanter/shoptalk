@@ -340,6 +340,9 @@ struct FeedParts {
     bottom: gtk::Box,
     /// The padding class that keeps a list's end clear of it.
     pad_class: String,
+    /// Phone width: lists scroll without the overlay scrollbar (see
+    /// [`list_scrollbar_policy`]).
+    phone: Rc<Cell<bool>>,
 }
 
 fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
@@ -408,6 +411,7 @@ fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
         // off-screen and therefore recyclable.
         .child(&message_list)
         .build();
+    scroller.set_vscrollbar_policy(list_scrollbar_policy(parts.phone.get()));
 
     {
         let adjustment = scroller.vadjustment();
@@ -996,6 +1000,7 @@ impl ChatView {
             on_scrollforward: Rc::new(on_scrollforward),
             bottom: bottom.clone(),
             pad_class: feed_pad.class.clone(),
+            phone: Rc::new(Cell::new(false)),
         };
         // Blank until the first channel claims it, so the pane always has a
         // list to answer for.
@@ -1452,6 +1457,13 @@ impl ChatView {
     pub fn set_compact_header(&self, compact: bool) {
         if self.compact_header.replace(compact) != compact {
             self.sync_header_buttons();
+        }
+        // The same width is the phone's: see [`list_scrollbar_policy`].
+        if self.feed_parts.phone.replace(compact) != compact {
+            for view in self.feeds.borrow().iter() {
+                view.scroller
+                    .set_vscrollbar_policy(list_scrollbar_policy(compact));
+            }
         }
     }
 
@@ -2521,6 +2533,21 @@ pub(super) fn picture_emoji_while_typing(
     });
 }
 
+/// On a phone the conversation scrolls without GTK's overlay scrollbar. GTK
+/// fades that indicator in over a second on *every* change of the scroll
+/// position, programmatic ones included, and out again over another second two
+/// seconds later, redrawing the window each frame. Opening a conversation sets
+/// the position, so every switch cost two seconds of full-rate frames (120 a
+/// second on the phone) for an indicator a finger scroll hardly needs.
+/// `External` still scrolls; it just draws no bar. The desktop keeps it.
+fn list_scrollbar_policy(phone: bool) -> gtk::PolicyType {
+    if phone {
+        gtk::PolicyType::External
+    } else {
+        gtk::PolicyType::Automatic
+    }
+}
+
 /// Room left under the newest message once it has scrolled clear.
 const FEED_END_GAP: i32 = 12;
 
@@ -2919,6 +2946,12 @@ mod tests {
     #[test]
     fn an_emptied_list_removes_everything() {
         assert_eq!(splice_window(&[1, 2, 3], &[]), (0, 3, 0));
+    }
+
+    #[test]
+    fn a_phone_conversation_scrolls_without_the_fading_scrollbar() {
+        assert_eq!(list_scrollbar_policy(true), gtk::PolicyType::External);
+        assert_eq!(list_scrollbar_policy(false), gtk::PolicyType::Automatic);
     }
 
     #[test]
