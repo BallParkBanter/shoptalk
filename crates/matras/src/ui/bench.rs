@@ -308,6 +308,26 @@ pub fn start(ui: Rc<Ui>) {
             }
         }
 
+        // The slide alone (same conversation back on screen) and a switch
+        // without the slide, to tell the page animation from the switch.
+        if channels.len() >= 2 {
+            let a = &channels[channels.len() - 2];
+            let b = &channels[channels.len() - 1];
+            for _ in 0..3 {
+                measure(&rec, "back", "slide", back()).await;
+                measure(&rec, "slide", "same conversation", {
+                    let ui = ui.clone();
+                    move || ui.split.set_show_content(true)
+                })
+                .await;
+            }
+            for _ in 0..3 {
+                for (id, name) in [a, b] {
+                    measure(&rec, "inplace", name, open(id)).await;
+                }
+            }
+        }
+
         // Scroll: a fling up through the conversation, 3000 px in 2 s, easing out.
         if let Some(adj) = ui.chat.bench_adjustment() {
             let from = adj.value();
