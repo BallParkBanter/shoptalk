@@ -1,13 +1,14 @@
-# Matras Nura: our soft fork of Matras
+# Shoptalk: our soft fork of Matras
 
-*Last validated: 2026-12-06 (import tested in the Nura VM with a fake account on matras-testserver)*
+*Last validated: 2026-12-06 (renamed to Shoptalk; import tested in the Nura VM with a fake account on matras-testserver)*
 
 This repo is Bo's copy of [Matras](https://altlinux.space/toxblh/matras), the GTK 4 / Rust
 Mattermost client by Anton Palgunov (toxblh), made into a Nura phone app. It is a **soft fork**:
 we keep pulling upstream's work in, and our own changes sit on top as small, separate commits.
 
-"Matras Nura" is a **working name**. The real name is Bo's call; `scripts/set-name.sh` changes it
-in one go (see [Renaming](#renaming)).
+The name **Shoptalk** is Bo's pick (2026-12-06). Until then the fork was called "Matras Nura"
+(app id `io.github.ballparkbanter.MatrasNura`, repo `bobray/matras-nura`, now marked superseded).
+`scripts/set-name.sh` changes the name in one go if it ever changes again (see [Renaming](#renaming)).
 
 * * *
 
@@ -15,18 +16,18 @@ in one go (see [Renaming](#renaming)).
 
 | What | Where |
 |---|---|
-| This repo (working copy) | `~/projects/matras-nura` on ROG-STRIX |
-| Gitea (origin) | `ssh://git@git.bray.house:2222/bobray/matras-nura.git`, web https://gitea.apps.bray.house/bobray/matras-nura |
-| GitHub (private mirror) | `git@github.com:BallParkBanter/matras-nura.git` |
+| This repo (working copy) | `~/projects/shoptalk` on ROG-STRIX |
+| Gitea (origin) | `ssh://git@git.bray.house:2222/bobray/shoptalk.git`, web https://gitea.apps.bray.house/bobray/shoptalk |
+| GitHub (public mirror) | `git@github.com:BallParkBanter/shoptalk.git` |
 | Upstream | `https://altlinux.space/toxblh/matras.git` (remote `upstream`, branch `master`) |
 | Build output | `~/build/<slug>` (targets, Flatpak staging), bundles in `dist/` (not in git) |
-| Issues | the Gitea repo's issues (moved from homefront #108 and #109) |
+| Issues | the Gitea repo's issues: #1 fork setup, #2 Homefront look, #3 speed switching conversations, #4 quick taps on sidebar rows (earlier: homefront #108-#110, then matras-nura #1/#2) |
 
 ## Branches and tags
 
 | Ref | What it is |
 |---|---|
-| `nura` | **Our main branch.** Upstream `master` plus each topic merged in with `--no-ff`. Builds come from here. |
+| `main` | **Our main branch** (called `nura` in the matras-nura repo; its last tip is `archive/nura`). Upstream `master` plus each topic merged in with `--no-ff`. Builds come from here. |
 | `topic/phone-header` | On a phone, the inbox and call buttons move into the channel menu (the header was too crowded at 360 px). |
 | `topic/english-calls` | The call screens were in Russian; they now read in English. |
 | `topic/composer-focus` | Opening a channel on a phone no longer focuses the message box. Its blinking cursor redrew the whole window at 60 fps for 10 s after every switch, and the keyboard popped up. |
@@ -34,7 +35,7 @@ in one go (see [Renaming](#renaming)).
 | `topic/feed-views` | Keeps the last four conversations' lists alive so going back is instant (x86: 0.22 s to 0.04 s), and the cache snapshot only writes posts and users that changed. |
 | `topic/nura-identity` | Our name, app id, version line, the first-start import from `ru.toxblh.Matras`, the build scripts and this file. |
 | `archive/*` | The branches from `~/build/matras/src` as they were before formatting (`phone-header`, `english-calls`, `switch-speed`, `perf-rows`). Kept so nothing is lost; not used. |
-| tags `homefront1..3` | The commits behind the builds that were installed on the phone as `ru.toxblh.Matras` on 2026-12-06 (homefront3 = `3d842c3`, the same tree as `nura` before the rename). |
+| tags `homefront1..3` | The commits behind the builds that were installed on the phone as `ru.toxblh.Matras` on 2026-12-06 (homefront3 = `3d842c3`, the same tree as `nura` before the first rename). |
 | tags `v1.x` | Upstream's release tags. |
 | tags `nura-0.1.0` and later | Our releases. |
 
@@ -46,17 +47,17 @@ between channels cost more than rebuilding them (`docs/nura/row-reuse-dropped.di
 
 ## Pulling upstream updates
 
-Upstream is merged into `nura`. Our topic commits are never rewritten on `nura`.
+Upstream is merged into `main`. Our topic commits are never rewritten on `main`.
 
 ```bash
-cd ~/projects/matras-nura
+cd ~/projects/shoptalk
 git fetch upstream --tags
-git log --oneline nura..upstream/master          # what is new upstream
-git checkout nura
+git log --oneline main..upstream/master          # what is new upstream
+git checkout main
 git merge --no-ff upstream/master -m "Merge upstream Matras $(git describe --tags --abbrev=0 upstream/master)"
 # Conflicts: see "Where we differ" below for the files we touch.
 scripts/test.sh                                  # all tests, GNOME SDK, no network
-git push origin nura && git push github nura
+git push origin main && git push github main
 ```
 
 After the merge:
@@ -77,14 +78,14 @@ Optional, to send a fix upstream or to keep the topics tidy: rebase a topic onto
 git rebase --onto upstream/master <old upstream commit> topic/composer-focus
 ```
 
-Rebased topics are not merged into `nura` again (that would duplicate the commits); `nura`
+Rebased topics are not merged into `main` again (that would duplicate the commits); `main`
 already has them.
 
 * * *
 
 ## Where we differ from upstream
 
-Run `git diff upstream/master nura --stat` for the exact list. On 2026-12-06:
+Run `git diff upstream/master main --stat` for the exact list. On 2026-12-06:
 
 | File | Why |
 |---|---|
@@ -117,13 +118,13 @@ Everything that names the app comes from `branding.env`:
 
 | Key | Working value | Used for |
 |---|---|---|
-| `APP_NAME` | Matras Nura | launcher, window title, About, keyring label, autostart entry |
-| `APP_ID` | io.github.ballparkbanter.MatrasNura | Flatpak id, D-Bus name, icon names, desktop/metainfo file names, config/data/cache folder names, keyring attributes |
-| `APP_BIN` | matras-nura | command inside the Flatpak, `Exec=` lines, autostart |
-| `APP_SLUG` | matras-nura | repo names, bundle file names, `~/build/<slug>` |
-| `APP_REPO_URL` | https://gitea.apps.bray.house/bobray/matras-nura | About website and issue link |
-| `NURA_VERSION` | 0.1.0 | our version |
-| `IMPORT_FROM` | ru.toxblh.Matras | app ids to copy the account and settings from on the first start |
+| `APP_NAME` | Shoptalk | launcher, window title, About, keyring label, autostart entry |
+| `APP_ID` | io.github.ballparkbanter.Shoptalk | Flatpak id, D-Bus name, icon names, desktop/metainfo file names, config/data/cache folder names, keyring attributes |
+| `APP_BIN` | shoptalk | command inside the Flatpak, `Exec=` lines, autostart |
+| `APP_SLUG` | shoptalk | repo names, bundle file names, `~/build/<slug>` |
+| `APP_REPO_URL` | https://gitea.apps.bray.house/bobray/shoptalk | About website and issue link |
+| `NURA_VERSION` | 0.2.0 | our version |
+| `IMPORT_FROM` | io.github.ballparkbanter.MatrasNura,ru.toxblh.Matras | app ids to copy the account and settings from on the first start |
 
 To rename, in a clean checkout:
 
@@ -133,7 +134,7 @@ scripts/set-name.sh "New Name"            # or --dry-run first to see the derive
 
 It derives `io.github.ballparkbanter.NewName` and `new-name` (override with `--id`, `--bin`),
 renames the five id-named files with `git mv`, rewrites names inside them and in
-`branding.env`, puts the old id at the front of `IMPORT_FROM` (so an installed "Matras Nura"
+`branding.env`, puts the old id at the front of `IMPORT_FROM` (so an installed "Shoptalk"
 hands its account to the new name) with a matching read-only mount in the manifest, checks for
 leftovers, runs the app's 215 tests under the new name, and commits. Then, by hand:
 
@@ -141,14 +142,14 @@ leftovers, runs the app's 215 tests under the new name, and commits. Then, by ha
 # Repos (both keep redirects from the old name; update remotes anyway)
 curl -s -X PATCH -H "Authorization: token $GITEA_TOKEN" -H 'Content-Type: application/json' \
   -d '{"name":"new-name","description":"New Name: Mattermost for the Nura phone, a soft fork of Matras"}' \
-  https://gitea.apps.bray.house/api/v1/repos/bobray/matras-nura
-gh repo rename new-name -R BallParkBanter/matras-nura --yes
+  https://gitea.apps.bray.house/api/v1/repos/bobray/shoptalk
+gh repo rename new-name -R BallParkBanter/shoptalk --yes
 git remote set-url origin ssh://git@git.bray.house:2222/bobray/new-name.git
 git remote set-url github git@github.com:BallParkBanter/new-name.git
-git push origin nura && git push github nura
+git push origin main && git push github main
 
 # Folder
-mv ~/projects/matras-nura ~/projects/new-name
+mv ~/projects/shoptalk ~/projects/new-name
 ```
 
 Bump `NURA_VERSION` (minor) with a release note, then build. The new app id is a **new Flatpak
@@ -224,10 +225,11 @@ Matras is GPL-3.0-only, so this fork is too.
   Matras" credits section and the upstream copyright line. Do not remove these.
 * Mark our changes: the commits do, and About says "changes © 2026 Bo Bray".
 * Source for anyone who gets a build: the full source of the exact build (the `nura-<version>`
-  tag) on our Gitea and GitHub. Today the builds stay in the family, the GitHub repo is private,
-  and that is fine under the GPL (the duty is to the people you give the app to). If a build is
-  ever given to someone outside the house or published (Flathub, a public download), make the
-  GitHub repo public first, or ship the source with it.
+  tag) on our Gitea and GitHub. The GitHub repo `BallParkBanter/shoptalk` is public, so the source of every tagged build is
+  there for anyone. (Before, the builds stayed in the family and the old repo was private, which is
+  also fine under the GPL: the duty is to the people you give the app to.) If a build is
+  ever given to someone outside the house or published (Flathub, a public download), keep that
+  repo public (or ship the source with it).
 * No extra restrictions (no added terms, no DRM on the app).
 
 ## 📎 Related Docs

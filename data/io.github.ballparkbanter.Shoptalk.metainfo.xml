@@ -42,6 +42,11 @@
   </supports>
 
   <releases>
+    <release version="0.2.0" date="2026-12-06">
+      <description>
+        <p>Now called Shoptalk. It signs in with the account from Matras or Matras Nura on its first start.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-06">
       <description>
         <p>First build of our own copy of Matras 1.2.1, under its own name. It signs in with the account Matras already has, keeps the last four conversations ready, opens a channel without popping the keyboard, and shows the call screens in English.</p>
