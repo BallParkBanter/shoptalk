@@ -6241,6 +6241,20 @@ impl Ui {
         }
     }
 
+    /// Puts the cursor in the composer of a channel that was just opened,
+    /// except on a phone. There the split view is collapsed and the
+    /// conversation is a page of its own: a focused composer raises the
+    /// on-screen keyboard over the messages you came to read, and its
+    /// blinking caret keeps the whole window redrawing at the display's frame
+    /// rate for gtk-cursor-blink-timeout (10 s by default) after every channel
+    /// switch, which on a phone holds the CPU busy long after the switch.
+    /// Tapping the composer focuses it as usual.
+    fn focus_composer_on_open(&self) {
+        if !self.split.is_collapsed() {
+            self.chat.focus_composer();
+        }
+    }
+
     fn select_channel_inner(self: &Rc<Self>, channel_id: String, from_post_jump: bool) {
         // An event that named no channel must not become a request for "".
         if channel_id.is_empty() {
@@ -6360,7 +6374,7 @@ impl Ui {
                             {
                                 ui.chat.restore_anchor(&anchor);
                             }
-                            ui.chat.focus_composer();
+                            ui.focus_composer_on_open();
                             ui.resolve_mentions();
                             // Straight into the store, so the next launch has
                             // this channel without asking for it again.
@@ -6375,7 +6389,7 @@ impl Ui {
                 },
             );
         } else {
-            self.chat.focus_composer();
+            self.focus_composer_on_open();
         }
 
         // How many people are here. Cheap, cached by the server, and the
