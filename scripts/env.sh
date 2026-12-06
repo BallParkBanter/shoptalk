@@ -3,6 +3,8 @@
 R=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck disable=SC1091
 source "$R/branding.env"
+# Host cargo (rustup) for `cargo fetch`; compiling happens in the SDK or a bwrap sandbox.
+export PATH=$HOME/.cargo/bin:$PATH
 BUILD=${NURA_BUILD:-$HOME/build/$APP_SLUG}
 # Crates are shared with the original ~/build/matras checkout when it exists (saves ~1 GB).
 if [ -z "${CARGO_HOME:-}" ]; then
