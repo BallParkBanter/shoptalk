@@ -44,7 +44,7 @@
   <releases>
     <release version="0.2.0" date="2026-12-06">
       <description>
-        <p>Now called Shoptalk. It signs in with the account from Matras or Matras Nura on its first start.</p>
+        <p>Now called Shoptalk. It signs in with the account from Matras or Matras Nura on its first start. Switching conversations is quicker and the phone settles sooner after each switch (the conversation no longer shows a fading scrollbar on a phone), and a tap on a channel always opens it, including the one you just left.</p>
       </description>
     </release>
     <release version="0.1.0" date="2026-12-06">

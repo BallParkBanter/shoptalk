@@ -34,7 +34,10 @@ The name **Shoptalk** is Bo's pick (2026-12-06). Until then the fork was called 
 | `topic/demo-busy` | `MATRAS_DEMO_BUSY=1` fills two demo channels with sixty messages, for speed tests. |
 | `topic/feed-views` | Keeps the last four conversations' lists alive so going back is instant (x86: 0.22 s to 0.04 s), and the cache snapshot only writes posts and users that changed. |
 | `topic/nura-identity` | Our name, app id, version line, the first-start import from `ru.toxblh.Matras`, the build scripts and this file. |
-| `archive/*` | The branches from `~/build/matras/src` as they were before formatting (`phone-header`, `english-calls`, `switch-speed`, `perf-rows`). Kept so nothing is lost; not used. |
+| `topic/perf-bench` | `MATRAS_BENCH=1` times the phone routine (switching, scrolling, typing, sending) and prints `BENCH` lines; the fake server's `MM_FILLER_HISTORY=N` fills its generated channels. How to run it: below. |
+| `topic/open-speed` | Kept conversations are hidden widgets (they were restyled with every layout); the hover bar is built when a pointer arrives; on a phone the conversation scrolls without GTK's fading scrollbar (two seconds of full-rate frames per switch). |
+| `topic/sidebar-taps` | A tap on a channel row always opens it (re-tapping the channel you just left, a row rebuilt mid-tap, a quick second tap); `RUST_LOG=shoptalk::taps=info` traces taps. Also `scripts/vm-touch.py`. |
+| `archive/*` | The branches from `~/build/matras/src` as they were before formatting (`phone-header`, `english-calls`, `switch-speed`, `perf-rows`), the old repo's loose `feed-views` branch (`archive/feed-views`) and its main branch as it was at the move (`archive/nura`). Kept so nothing is lost; not used. |
 | tags `homefront1..3` | The commits behind the builds that were installed on the phone as `ru.toxblh.Matras` on 2026-12-06 (homefront3 = `3d842c3`, the same tree as `nura` before the first rename). |
 | tags `v1.x` | Upstream's release tags. |
 | tags `nura-0.1.0` and later | Our releases. |
@@ -42,6 +45,24 @@ The name **Shoptalk** is Bo's pick (2026-12-06). Until then the fork was called 
 The topics are **stacked** in that order (each one starts where the previous ends), because
 they touch the same files (`ui/chat.rs`, `ui/mod.rs`). Tried and dropped: reusing message rows
 between channels cost more than rebuilding them (`docs/nura/row-reuse-dropped.diff`).
+
+### Measuring speed
+
+`MATRAS_BENCH=1` with a fake account on the fake server, never a real one:
+
+```bash
+# fake server on ROG-STRIX, eight busy channels, quiet bot
+MM_TESTSERVER_ADDR=127.0.0.1:8067 MM_CHANNELS=8 MM_FILLER_HISTORY=60 MM_BOT_SECONDS=100000 \
+  ~/build/shoptalk/target-host/release/matras-testserver
+# in the Nura VM copy (the VM reaches ROG-STRIX's loopback as 10.0.2.2), with an empty app folder:
+flatpak run --env=NURA_NO_IMPORT=1 --env=MATRAS_NON_UNIQUE=1 --env=MATRAS_SERVER=http://10.0.2.2:8067 \
+  --env=MATRAS_USER=benchuser --env=MATRAS_PASSWORD=fake --env=MATRAS_BENCH=1 io.github.ballparkbanter.Shoptalk
+```
+
+Each step prints `BENCH {json}` on stderr (main-thread CPU from `/proc/thread-self/schedstat`,
+first frame, settle, frames, layout and paint time, rows built); the app quits at the end.
+Taps in the VM: `scripts/vm-touch.py` (a uinput touchscreen; the VM's own virtio touch sends
+nothing).
 
 * * *
 
