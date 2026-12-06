@@ -498,16 +498,16 @@ pub fn build(
         row.add_css_class("message-pending");
     }
 
-    let action_bar = hover_actions(
-        post,
-        state,
-        avatars,
-        actions,
-        options.show_thread_footer,
-        mine,
-        saved,
-    );
     if cfg!(target_os = "android") {
+        let action_bar = hover_actions(
+            post,
+            state,
+            avatars,
+            actions,
+            options.show_thread_footer,
+            mine,
+            saved,
+        );
         let menu = gtk::Popover::builder()
             .child(&action_bar)
             .has_arrow(true)
@@ -549,30 +549,72 @@ pub fn build(
         row.add_controller(long_press);
         row.append(&body);
     } else {
-        // The hover bar is invisible until the row is pointed at, and an
-        // invisible button must not take clicks: it only accepts the pointer
-        // while the pointer is over the row. Keyboard focus reveals it through
-        // `:focus-within` in the stylesheet.
-        action_bar.set_can_target(false);
-        let motion = gtk::EventControllerMotion::new();
-        let bar = action_bar.downgrade();
-        motion.connect_enter(move |_, _, _| {
-            if let Some(bar) = bar.upgrade() {
-                bar.set_can_target(true);
+        // The hover bar (react, save, reply, more: about ten widgets) is only
+        // ever seen with a pointer over the row, so it is built the first time
+        // one arrives, or keyboard focus moves into the row. Built up front it
+        // was close to half of every row's cost, on a phone where a finger
+        // never hovers. The bar takes no clicks until the pointer is over the
+        // row; keyboard focus reveals it through `:focus-within`.
+        //
+        // The controls float over the message instead of taking a permanent
+        // trailing column: otherwise their hidden buttons still add roughly
+        // 140 px to every row's minimum width, preventing the conversation
+        // from fitting a PinePhone-sized window. The overlay expands outright:
+        // the row is measured for its height at its width, and only an
+        // expanding body is measured at all of it (otherwise at its natural
+        // width, where a table wraps tighter and the row came out hundreds of
+        // pixels too tall).
+        let overlay = gtk::Overlay::builder().hexpand(true).build();
+        overlay.set_child(Some(&body));
+        let bar: Rc<std::cell::RefCell<Option<gtk::Widget>>> = Rc::default();
+        let ensure = Rc::new({
+            let overlay = overlay.downgrade();
+            let bar = bar.clone();
+            let post = post.clone();
+            let state = state.clone();
+            let avatars = avatars.clone();
+            let actions = actions.clone();
+            let allow_thread = options.show_thread_footer;
+            move || -> Option<gtk::Widget> {
+                if let Some(b) = bar.borrow().as_ref() {
+                    return Some(b.clone());
+                }
+                let overlay = overlay.upgrade()?;
+                let b = hover_actions(&post, &state, &avatars, &actions, allow_thread, mine, saved);
+                b.set_halign(gtk::Align::End);
+                b.set_valign(gtk::Align::Start);
+                b.set_can_target(false);
+                overlay.add_overlay(&b);
+                overlay.set_measure_overlay(&b, hover_actions_affect_minimum_width());
+                *bar.borrow_mut() = Some(b.clone());
+                Some(b)
             }
         });
-        let bar = action_bar.downgrade();
-        motion.connect_leave(move |_| {
-            if let Some(bar) = bar.upgrade() {
-                bar.set_can_target(false);
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_enter({
+            let ensure = ensure.clone();
+            move |_, _, _| {
+                if let Some(b) = ensure() {
+                    b.set_can_target(true);
+                }
+            }
+        });
+        motion.connect_leave({
+            let bar = bar.clone();
+            move |_| {
+                if let Some(b) = bar.borrow().as_ref() {
+                    b.set_can_target(false);
+                }
             }
         });
         row.add_controller(motion);
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_enter(move |_| {
+            ensure();
+        });
+        row.add_controller(focus);
         attach_post_context_menu(&row, post, actions, mine, &menu_opened);
-        row.append(&body_with_hover_actions(
-            body.upcast_ref(),
-            action_bar.upcast_ref(),
-        ));
+        row.append(&overlay);
     }
     if let Some(receipt) = receipt {
         row.append(&receipt);
@@ -658,24 +700,6 @@ fn attach_post_context_menu(
         }
     });
     row.add_controller(long_press);
-}
-
-/// Hover controls float over the message instead of taking a permanent
-/// trailing column. Otherwise their hidden buttons still add roughly 140 px
-/// to every row's minimum width, preventing the conversation from fitting a
-/// PinePhone-sized window.
-fn body_with_hover_actions(body: &gtk::Widget, actions: &gtk::Widget) -> gtk::Widget {
-    // Expanding outright: the row is measured for its height at its width,
-    // and only an expanding body is measured at all of it — otherwise at
-    // its natural width, where a table wraps tighter and the row came out
-    // hundreds of pixels too tall.
-    let overlay = gtk::Overlay::builder().hexpand(true).build();
-    overlay.set_child(Some(body));
-    actions.set_halign(gtk::Align::End);
-    actions.set_valign(gtk::Align::Start);
-    overlay.add_overlay(actions);
-    overlay.set_measure_overlay(actions, hover_actions_affect_minimum_width());
-    overlay.upcast()
 }
 
 fn select_text_at(row: &gtk::Widget, x: f64, y: f64) -> Option<gtk::Label> {
