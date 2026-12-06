@@ -756,7 +756,7 @@ pub fn build_window(app: &adw::Application) {
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Matras")
+        .title(crate::APP_NAME)
         .default_width(width)
         .default_height(height)
         .width_request(360)
@@ -4179,6 +4179,8 @@ impl Ui {
         page.add(&app_group);
 
         page.add(&storage::group(self.avatars.resources()));
+        // Nura fork: the version line every Nura app ends its settings with.
+        page.add(&crate::nura::version_group());
         dialog.present(Some(&self.window));
     }
 
@@ -5890,9 +5892,9 @@ impl Ui {
     fn refresh_title(&self) {
         let mentions = self.state.borrow().total_mentions();
         self.window.set_title(Some(&if mentions > 0 {
-            format!("({mentions}) Matras")
+            format!("({mentions}) {}", crate::APP_NAME)
         } else {
-            "Matras".to_string()
+            crate::APP_NAME.to_string()
         }));
     }
 

@@ -34,7 +34,7 @@ fn path() -> PathBuf {
 /// What the keyring item is labelled and keyed by. The attributes are the
 /// lookup key, so they have to be stable across versions.
 #[cfg(feature = "secret-service")]
-const LABEL: &str = "Matras session token";
+const LABEL: &str = concat!(env!("NURA_APP_NAME"), " session token");
 
 #[cfg(feature = "secret-service")]
 fn attributes() -> std::collections::HashMap<&'static str, &'static str> {
@@ -57,6 +57,10 @@ fn attributes_for(server: &str) -> std::collections::HashMap<&str, &str> {
 /// one server is signed in.
 #[cfg(feature = "secret-service")]
 pub async fn load_all_async() -> Vec<(String, String)> {
+    // Nura fork: the first start under a new app id brings the signed-in
+    // account over from the app it replaces (copy only, see nura_import).
+    crate::nura_import::import_sessions().await;
+
     let found = async {
         let keyring = oo7::Keyring::new().await?;
         let items = keyring.search_items(&attributes()).await?;

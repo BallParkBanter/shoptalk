@@ -17,6 +17,8 @@ mod cache;
 mod demo;
 mod emoji;
 mod markdown;
+mod nura;
+mod nura_import;
 mod resource_cache;
 mod runtime;
 mod session;
@@ -33,7 +35,9 @@ use gtk::gio;
 
 use background::Background;
 
-pub const APP_ID: &str = "ru.toxblh.Matras";
+/// Nura fork: the id, name and command come from `branding.env` (build.rs).
+pub const APP_ID: &str = env!("NURA_APP_ID");
+pub use nura::APP_NAME;
 
 /// A base directory that is reliably writable with real POSIX file locking.
 ///
@@ -118,6 +122,10 @@ pub fn run() -> gtk::glib::ExitCode {
     // refuses to pick one, and the thread that first needs TLS panics rather
     // than the process failing visibly.
     mattermost_api::tls::install_crypto_provider();
+
+    // Nura fork: on the first start under this app id, copy in what the app
+    // used before (upstream Matras or an earlier working name). Copy only.
+    nura_import::import_files();
 
     let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
     // Profiling and screenshot runs need an isolated second process without
@@ -302,23 +310,39 @@ fn add_actions(app: &adw::Application) {
     app.set_accels_for_action("app.quit", &["<Control>q"]);
 }
 
-const METAINFO: &str = include_str!("../../../data/ru.toxblh.Matras.metainfo.xml");
+const METAINFO: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../data/",
+    env!("NURA_APP_ID"),
+    ".metainfo.xml"
+));
 
 /// About Matras. There is no gresource to read the metainfo from, so the
 /// fields are filled in here; the release notes are still the metainfo's.
 fn show_about(app: &adw::Application) {
-    let version = env!("CARGO_PKG_VERSION");
+    // Nura fork: our version, with Matras and its author credited (GPL-3.0,
+    // see docs/FORK.md).
+    let version = nura::VERSION;
     let about = adw::AboutDialog::builder()
-        .application_name("Matras")
+        .application_name(APP_NAME)
         .application_icon(APP_ID)
-        .version(version)
-        .developer_name("Anton Palgunov")
-        .developers(["Anton Palgunov"])
-        .copyright("© 2026 Anton Palgunov")
+        .version(nura::version_long())
+        .comments(nura::based_on())
+        .developer_name("Bo Bray, based on Matras by Anton Palgunov")
+        .developers([
+            "Bo Bray",
+            "Anton Palgunov (Matras) https://altlinux.space/toxblh",
+        ])
+        .copyright("© 2026 Anton Palgunov (Matras)\n© 2026 Bo Bray (changes)")
         .license_type(gtk::License::Gpl30Only)
-        .website("https://altlinux.space/toxblh/matras")
-        .issue_url("https://altlinux.space/toxblh/matras/issues")
+        .website(env!("NURA_APP_REPO_URL"))
+        .issue_url(concat!(env!("NURA_APP_REPO_URL"), "/issues"))
+        .debug_info(nura::debug_info())
         .build();
+    about.add_credit_section(
+        Some("Based on Matras"),
+        &["Anton Palgunov https://altlinux.space/toxblh/matras"],
+    );
     if let Some(notes) = release_notes(METAINFO, version) {
         about.set_release_notes_version(version);
         about.set_release_notes(notes);
@@ -386,7 +410,8 @@ mod tests {
 
     #[test]
     fn this_version_has_release_notes() {
-        assert!(release_notes(METAINFO, env!("CARGO_PKG_VERSION")).is_some());
+        // Nura fork: the metainfo is ours, so the version is ours too.
+        assert!(release_notes(METAINFO, crate::nura::VERSION).is_some());
     }
 }
 

@@ -1,0 +1,56 @@
+# Flatpak manifest for the Nura fork of Matras. The upstream manifest
+# (build-aux/ru.toxblh.Matras.yml) is left as upstream keeps it.
+# Names here are rewritten by scripts/set-name.sh; the phone bundle is built by
+# scripts/build-aarch64.sh, which reads finish-args from this file.
+id: io.github.ballparkbanter.MatrasNura
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: matras-nura
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Talking to a Mattermost server, and WebRTC for calls.
+  - --share=network
+  # cpal reaches the microphone through the runtime's ALSA-to-PulseAudio shim.
+  - --socket=pulseaudio
+  # The session token lives in the Secret Service, not in a file. Also how the
+  # first-start import reads the old app's keyring key (src/nura_import.rs).
+  - --talk-name=org.freedesktop.secrets
+  - --filesystem=xdg-download
+  # First-start import: read-only view of the apps this one replaces
+  # (branding.env IMPORT_FROM). Never written to.
+  - --filesystem=~/.var/app/ru.toxblh.Matras:ro
+
+modules:
+  - name: matras-nura
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/matras-nura/cargo
+      build-args:
+        - --share=network
+    build-commands:
+      - cargo build --release --locked -p matras
+      - install -Dm755 target/release/matras /app/bin/matras-nura
+      - install -Dm644 data/io.github.ballparkbanter.MatrasNura.desktop /app/share/applications/io.github.ballparkbanter.MatrasNura.desktop
+      - install -Dm644 data/io.github.ballparkbanter.MatrasNura.metainfo.xml /app/share/metainfo/io.github.ballparkbanter.MatrasNura.metainfo.xml
+      - rsvg-convert -w 128 -h 128 -o icon-128.png data/icons/hicolor/scalable/apps/io.github.ballparkbanter.MatrasNura.svg
+      - rsvg-convert -w 256 -h 256 -o icon-256.png data/icons/hicolor/scalable/apps/io.github.ballparkbanter.MatrasNura.svg
+      - install -Dm644 icon-128.png /app/share/icons/hicolor/128x128/apps/io.github.ballparkbanter.MatrasNura.png
+      - install -Dm644 icon-256.png /app/share/icons/hicolor/256x256/apps/io.github.ballparkbanter.MatrasNura.png
+      - install -Dm644 data/icons/hicolor/symbolic/apps/io.github.ballparkbanter.MatrasNura-symbolic.svg /app/share/icons/hicolor/symbolic/apps/io.github.ballparkbanter.MatrasNura-symbolic.svg
+    sources:
+      - type: dir
+        path: .
+        skip:
+          - .git
+          - target
+          - dist
+          - build

@@ -1,0 +1,145 @@
+diff --git a/crates/matras/src/ui/chat.rs b/crates/matras/src/ui/chat.rs
+index e22d23e..bf2139d 100644
+--- a/crates/matras/src/ui/chat.rs
++++ b/crates/matras/src/ui/chat.rs
+@@ -139,6 +139,8 @@ pub struct ChatView {
+     /// Realised message widgets, weakly held so GtkListView remains free to
+     /// recycle them. Used to save a stable post id at 30% of the viewport.
+     visible_posts: VisiblePosts,
++    /// Built rows kept for reuse (see [`RowCache`]).
++    row_cache: Rc<RefCell<RowCache>>,
+     render_context: Rc<RefCell<Option<RenderContext>>>,
+     entry: gtk::TextView,
+     call_button: gtk::Button,
+@@ -320,6 +322,60 @@ impl FeedItem {
+     }
+ }
+ 
++/// How many built message rows to keep for reuse: a few busy channels' worth
++/// (a channel opens with 60 messages).
++const ROW_CACHE_SIZE: usize = 240;
++
++/// Built rows by feed-item fingerprint, so a row that scrolls back into view,
++/// or a channel opened again, takes the widget it already had instead of
++/// building and styling a new one. The fingerprint covers everything the row
++/// is drawn from (the post, its author, presence and so on); resources that
++/// arrive later evict the rows that use them (`refresh_resource`). Avatars and
++/// read receipts update their widgets in place, cached or not.
++#[derive(Default)]
++struct RowCache {
++    rows: std::collections::HashMap<u64, (gtk::Widget, u64)>,
++    clock: u64,
++}
++
++impl RowCache {
++    /// The cached row for `fingerprint`, unless it is on screen right now
++    /// (a widget has one parent; the caller then builds another).
++    fn take(&mut self, fingerprint: u64) -> Option<gtk::Widget> {
++        self.clock += 1;
++        let clock = self.clock;
++        let (widget, used) = self.rows.get_mut(&fingerprint)?;
++        if widget.parent().is_some() {
++            return None;
++        }
++        *used = clock;
++        Some(widget.clone())
++    }
++
++    fn insert(&mut self, fingerprint: u64, widget: &gtk::Widget) {
++        self.clock += 1;
++        self.rows.insert(fingerprint, (widget.clone(), self.clock));
++        while self.rows.len() > ROW_CACHE_SIZE {
++            let oldest = self
++                .rows
++                .iter()
++                .filter(|(_, (widget, _))| widget.parent().is_none())
++                .min_by_key(|(_, (_, used))| *used)
++                .map(|(key, _)| *key);
++            match oldest {
++                Some(key) => {
++                    self.rows.remove(&key);
++                }
++                None => break,
++            }
++        }
++    }
++
++    fn forget(&mut self, fingerprint: u64) {
++        self.rows.remove(&fingerprint);
++    }
++}
++
+ fn model_item(store: &gtk::gio::ListStore, position: u32) -> Option<FeedItem> {
+     store
+         .item(position)?
+@@ -533,10 +589,12 @@ impl ChatView {
+         let messages = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
+         let render_context: Rc<RefCell<Option<RenderContext>>> = Rc::new(RefCell::new(None));
+         let visible_posts = Rc::new(RefCell::new(Vec::new()));
++        let row_cache: Rc<RefCell<RowCache>> = Rc::default();
+         let factory = gtk::SignalListItemFactory::new();
+         factory.connect_bind({
+             let render_context = render_context.clone();
+             let visible_posts = visible_posts.clone();
++            let row_cache = row_cache.clone();
+             move |_, object| {
+                 let list_item = object
+                     .downcast_ref::<gtk::ListItem>()
+@@ -551,8 +609,14 @@ impl ChatView {
+                 list_item.set_activatable(false);
+                 let item = item.borrow::<FeedItem>();
+                 let post_id = item.post_id().map(str::to_owned);
+-                let child = render_item(&item, &context);
+-                child.set_hexpand(true);
++                let fingerprint = item.fingerprint();
++                let cached = row_cache.borrow_mut().take(fingerprint);
++                let child = cached.unwrap_or_else(|| {
++                    let child = render_item(&item, &context);
++                    child.set_hexpand(true);
++                    row_cache.borrow_mut().insert(fingerprint, &child);
++                    child
++                });
+                 if let Some(post_id) = post_id {
+                     visible_posts
+                         .borrow_mut()
+@@ -996,6 +1060,7 @@ impl ChatView {
+             messages,
+             message_list,
+             visible_posts,
++            row_cache,
+             render_context,
+             entry,
+             call_button,
+@@ -1448,6 +1513,11 @@ impl ChatView {
+             let Some(widget) = weak.upgrade() else {
+                 return false;
+             };
++            // A row out of the list lives on in the row cache; it is pushed
++            // again when it is bound again.
++            if widget.parent().is_none() {
++                return false;
++            }
+             if !widget.is_mapped() {
+                 return true;
+             }
+@@ -1517,7 +1587,10 @@ impl ChatView {
+             let widget = rows
+                 .borrow()
+                 .iter()
+-                .find_map(|(post_id, weak)| (post_id == &wanted).then(|| weak.upgrade()).flatten());
++                .filter(|(post_id, _)| post_id == &wanted)
++                .filter_map(|(_, weak)| weak.upgrade())
++                // Only the bound row: cached copies are out of the list.
++                .find(|widget| widget.parent().is_some());
+             if let Some(widget) = widget {
+                 if let Some(bounds) = widget.compute_bounds(list) {
+                     let target = list.height() as f64 * 0.30;
+@@ -1729,6 +1802,8 @@ impl ChatView {
+             );
+         }
+         for (position, item) in affected {
++            // The cached row was drawn without the resource; build it again.
++            self.row_cache.borrow_mut().forget(item.fingerprint());
+             self.messages
+                 .splice(position, 1, &[glib::BoxedAnyObject::new(item)]);
+         }
