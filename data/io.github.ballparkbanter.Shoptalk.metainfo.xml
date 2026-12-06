@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application" xmlns="https://specifications.freedesktop.org/metainfo/1.0">
-  <id>io.github.ballparkbanter.MatrasNura</id>
+  <id>io.github.ballparkbanter.Shoptalk</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-only</project_license>
-  <name>Matras Nura</name>
+  <name>Shoptalk</name>
   <summary>Mattermost chat, threads and calls, based on Matras</summary>
   <developer id="io.github.ballparkbanter">
     <name>Bo Bray</name>
@@ -22,10 +22,10 @@
     </p>
   </description>
 
-  <launchable type="desktop-id">io.github.ballparkbanter.MatrasNura.desktop</launchable>
-  <url type="homepage">https://gitea.apps.bray.house/bobray/matras-nura</url>
-  <url type="bugtracker">https://gitea.apps.bray.house/bobray/matras-nura/issues</url>
-  <url type="vcs-browser">https://gitea.apps.bray.house/bobray/matras-nura</url>
+  <launchable type="desktop-id">io.github.ballparkbanter.Shoptalk.desktop</launchable>
+  <url type="homepage">https://gitea.apps.bray.house/bobray/shoptalk</url>
+  <url type="bugtracker">https://gitea.apps.bray.house/bobray/shoptalk/issues</url>
+  <url type="vcs-browser">https://gitea.apps.bray.house/bobray/shoptalk</url>
 
   <content_rating type="oars-1.1">
     <content_attribute id="social-chat">intense</content_attribute>

@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Matras Nura
+Name=Shoptalk
 GenericName=Team Chat
 Comment=Mattermost chat, threads and calls (based on Matras)
-Exec=matras-nura %u
-Icon=io.github.ballparkbanter.MatrasNura
+Exec=shoptalk %u
+Icon=io.github.ballparkbanter.Shoptalk
 Terminal=false
 Categories=Network;InstantMessaging;Chat;
 Keywords=Matras;Mattermost;chat;team;messaging;
@@ -17,4 +17,4 @@ Actions=new-window;
 
 [Desktop Action new-window]
 Name=New Window
-Exec=matras-nura --new-window
+Exec=shoptalk --new-window
