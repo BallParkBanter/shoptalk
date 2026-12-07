@@ -42,6 +42,11 @@
   </supports>
 
   <releases>
+    <release version="0.3.1" date="2026-12-06">
+      <description>
+        <p>Link previews are a small card with a green edge, and the message field says "Message #channel".</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-06">
       <description>
         <p>The Homefront look: the channel list shows each conversation with its last message and time, with All, Unread, Favorites and Threads at the top and search at the bottom; conversations show messages in bubbles, yours on the right in green. Opening a channel for the first time is quicker.</p>

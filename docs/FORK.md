@@ -36,7 +36,7 @@ The name **Shoptalk** is Bo's pick (2026-12-06). Until then the fork was called 
 | `topic/nura-identity` | Our name, app id, version line, the first-start import from `ru.toxblh.Matras`, the build scripts and this file. |
 | `topic/perf-bench` | `MATRAS_BENCH=1` times the phone routine (switching, scrolling, typing, sending) and prints `BENCH` lines; the fake server's `MM_FILLER_HISTORY=N` fills its generated channels. How to run it: below. |
 | `topic/open-speed` | Kept conversations are hidden widgets (they were restyled with every layout); the hover bar is built when a pointer arrives; on a phone the conversation scrolls without GTK's fading scrollbar (two seconds of full-rate frames per switch); a conversation opened for the first time shows its newest 25 items first and adds the rest as you scroll up. |
-| `topic/homefront-look` | The Homefront look (shoptalk #2) for the two screens of the approved sheet: channel list (chips, one list with tiles and last-message lines, bottom search and menu) and chat (tile header, bubbles, own messages right in green, round composer). Styles in `crates/matras/src/homefront.css` (upstream's `style.css` untouched); numbers in `docs/mockup-specs/`; `scripts/look/measure.py` checks a VM screenshot against them. |
+| `topic/homefront-look`, `topic/homefront-look-2` | The Homefront look (shoptalk #2) for the two screens of the approved sheet: channel list (chips, one list with tiles and last-message lines, bottom search and menu) and chat (tile header, bubbles, own messages right in green, round composer). Styles in `crates/matras/src/homefront.css` (upstream's `style.css` untouched); numbers in `docs/mockup-specs/`; `scripts/look/measure.py` checks a VM screenshot against them. |
 | `topic/sidebar-taps` | A tap on a channel row always opens it (re-tapping the channel you just left, a row rebuilt mid-tap, a quick second tap); `RUST_LOG=shoptalk::taps=info` traces taps. Also `scripts/vm-touch.py`. |
 | `archive/*` | The branches from `~/build/matras/src` as they were before formatting (`phone-header`, `english-calls`, `switch-speed`, `perf-rows`), the old repo's loose `feed-views` branch (`archive/feed-views`) and its main branch as it was at the move (`archive/nura`). Kept so nothing is lost; not used. |
 | tags `homefront1..3` | The commits behind the builds that were installed on the phone as `ru.toxblh.Matras` on 2026-12-06 (homefront3 = `3d842c3`, the same tree as `nura` before the first rename). |
@@ -149,7 +149,7 @@ Everything that names the app comes from `branding.env`:
 | `APP_BIN` | shoptalk | command inside the Flatpak, `Exec=` lines, autostart |
 | `APP_SLUG` | shoptalk | repo names, bundle file names, `~/build/<slug>` |
 | `APP_REPO_URL` | https://gitea.apps.bray.house/bobray/shoptalk | About website and issue link |
-| `NURA_VERSION` | 0.3.0 | our version |
+| `NURA_VERSION` | 0.3.1 | our version |
 | `IMPORT_FROM` | io.github.ballparkbanter.MatrasNura,ru.toxblh.Matras | app ids to copy the account and settings from on the first start |
 
 To rename, in a clean checkout:
