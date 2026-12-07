@@ -2283,11 +2283,15 @@ impl ChatView {
             );
         }
         // A list being filled for the first time starts with the newest
-        // items only, unless it has to show something further up: the unread
-        // line, or where the reader left off.
+        // items only, unless it has to show something further up: an unread
+        // line older than those, or where the reader left off.
+        let unread_kept = items
+            .iter()
+            .position(|item| matches!(item, FeedItem::Unread))
+            .is_none_or(|at| at + TRIM_KEEP >= items.len());
         if !same_channel
             && self.feed().messages.n_items() == 0
-            && unread_since.is_none()
+            && unread_kept
             && !has_anchor
             && items.len() > TRIM_FROM
         {
