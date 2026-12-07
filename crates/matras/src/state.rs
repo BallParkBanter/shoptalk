@@ -204,6 +204,10 @@ pub struct AppState {
     /// When each person was last seen, from the status route. Only meaningful
     /// for people who are not online now.
     pub last_seen: HashMap<String, Millis>,
+    /// The newest message per channel that the channel list shows under its
+    /// name (Shoptalk), from posts as they arrive, the local store and a
+    /// one-post fetch for channels whose stored one is out of date.
+    pub previews: HashMap<String, Post>,
     /// The account's preferences, as the server holds them. Kept whole rather
     /// than picked apart: several features read one key each, and the list is
     /// small.
@@ -374,6 +378,7 @@ impl AppState {
             thread_drafts: HashMap::new(),
             drafts_synced: true,
             last_seen: HashMap::new(),
+            previews: HashMap::new(),
             preferences: Vec::new(),
             custom_emoji: None,
             users_fetched_at: 0,
@@ -518,6 +523,7 @@ impl AppState {
     /// feed — that is the whole point of the mode, and the webapp's reducers
     /// return early for exactly this case.
     pub fn apply_post(&mut self, post: Post) {
+        self.note_preview(&post);
         let root = post.thread_root().to_string();
 
         if let Some(thread) = self.threads.get_mut(&root) {
@@ -566,6 +572,38 @@ impl AppState {
 
         if let Some(feed) = self.feeds.get_mut(&post.channel_id) {
             feed.apply(post);
+        }
+    }
+
+    /// Keeps `post` as its channel's preview if it is the newest message
+    /// seen there. Replies count only without collapsed threads, where they
+    /// show in the channel.
+    pub fn note_preview(&mut self, post: &Post) {
+        if post.is_system() || (post.is_reply() && self.crt_enabled) || post.delete_at > 0 {
+            return;
+        }
+        let newer = self
+            .previews
+            .get(&post.channel_id)
+            .is_none_or(|p| p.id == post.id || p.create_at <= post.create_at);
+        if newer {
+            self.previews.insert(post.channel_id.clone(), post.clone());
+        }
+    }
+
+    /// The message a channel row shows: the newest of what the open feed
+    /// holds and what was noted.
+    pub fn preview(&self, channel_id: &str) -> Option<&Post> {
+        let from_feed = self.feeds.get(channel_id).and_then(|feed| {
+            feed.posts
+                .iter()
+                .rev()
+                .find(|p| !p.is_system() && !(p.is_reply() && self.crt_enabled))
+        });
+        let noted = self.previews.get(channel_id);
+        match (from_feed, noted) {
+            (Some(a), Some(b)) => Some(if a.create_at >= b.create_at { a } else { b }),
+            (a, b) => a.or(b),
         }
     }
 

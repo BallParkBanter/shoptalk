@@ -1683,6 +1683,7 @@ fn build_session_ui(
                 split.is_collapsed(),
                 split.shows_content(),
             ));
+            ui.channels.set_phone(split.is_collapsed());
             update(split);
         }
     });
@@ -2241,6 +2242,91 @@ impl Ui {
     /// the ones with something unread are exactly the ones about to be
     /// clicked, so their first page is fetched before it is asked for. Three
     /// of them, because this is a guess and a wrong guess should be cheap.
+    /// Fills each channel row's last-message line (Shoptalk). The local store
+    /// answers first; a channel whose stored message is older than the
+    /// server's last post time is asked for its one newest post, so a long
+    /// list costs one small request per channel that actually moved, once.
+    fn load_previews(self: &Rc<Self>) {
+        let (client, crt, wanted, known_users) = {
+            let st = self.state.borrow();
+            let crt = st.crt_enabled;
+            let wanted: Vec<(String, i64, Option<i64>)> = st
+                .channels
+                .values()
+                .filter(|c| c.delete_at == 0 && st.memberships.contains_key(&c.id))
+                .map(|c| {
+                    let last = if crt && c.last_root_post_at > 0 {
+                        c.last_root_post_at
+                    } else {
+                        c.last_post_at
+                    };
+                    (c.id.clone(), last, st.preview(&c.id).map(|p| p.create_at))
+                })
+                .filter(|(_, last, have)| *last > 0 && have.is_none_or(|at| at < *last))
+                .collect();
+            let known: HashSet<String> = st.users.keys().cloned().collect();
+            (st.client.clone(), crt, wanted, known)
+        };
+        if wanted.is_empty() {
+            return;
+        }
+        let store = self.store.borrow().clone();
+        let ui = self.clone();
+        runtime::spawn(
+            async move {
+                let mut stored = Vec::new();
+                let mut fetched = Vec::new();
+                for (id, last, _) in wanted {
+                    let mut best = match &store {
+                        Some(store) => store.posts(&id, 5).await.unwrap_or_default(),
+                        None => Vec::new(),
+                    }
+                    .into_iter()
+                    .rev()
+                    .find(|p| !p.is_system() && !(crt && p.is_reply()));
+                    if best.as_ref().is_some_and(|p| p.create_at >= last) {
+                        stored.extend(best);
+                        continue;
+                    }
+                    if let Ok(list) = client.posts_for_channel(&id, 0, 1, crt).await {
+                        if let Some(post) = list.chronological().into_iter().last() {
+                            best = Some(post.clone());
+                            fetched.push(post.clone());
+                        }
+                    }
+                    stored.extend(best.filter(|p| !fetched.iter().any(|f| f.id == p.id)));
+                }
+                let missing: Vec<String> = stored
+                    .iter()
+                    .chain(fetched.iter())
+                    .map(|p| p.user_id.clone())
+                    .filter(|id| !id.is_empty() && !known_users.contains(id))
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .collect();
+                let users = if missing.is_empty() {
+                    Vec::new()
+                } else {
+                    client.users_by_ids(&missing).await.unwrap_or_default()
+                };
+                (stored, fetched, users)
+            },
+            move |(stored, fetched, users)| {
+                {
+                    let mut st = ui.state.borrow_mut();
+                    for user in users {
+                        st.users.entry(user.id.clone()).or_insert(user);
+                    }
+                    for post in stored.iter().chain(fetched.iter()) {
+                        st.note_preview(post);
+                    }
+                }
+                ui.store_posts(fetched);
+                ui.channels.refresh(&ui.state, &ui.avatars);
+            },
+        );
+    }
+
     fn preload_unread(self: &Rc<Self>) {
         const PRELOAD: usize = 3;
 
@@ -7612,6 +7698,7 @@ fn bootstrap(ui: Rc<Ui>, on_auth_failure: Option<Box<dyn FnOnce()>>) {
             ui.load_bots();
             ui.load_team_unreads();
             ui.preload_unread();
+            ui.load_previews();
 
             let initial_channel = shortcuts::startup_channel(
                 ui.state.borrow().current_channel.clone(),

@@ -170,11 +170,15 @@ pub fn build(
     if post.is_system() {
         return system_row(post, state, actions);
     }
+    // Shoptalk (Homefront look, shoptalk #2): your own messages sit on the
+    // right in green bubbles, with no face or name; everyone else's are grey
+    // bubbles beside a 32 px face.
+    let own = post.user_id == state.borrow().me.id;
 
     let row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(10)
-        .margin_top(if options.grouped { 0 } else { 8 })
+        .spacing(8)
+        .margin_top(if options.grouped { 4 } else { 10 })
         .build();
     // Tagged with its post id so the feed can be scrolled to a particular
     // message — that is how a search hit or an inbox entry lands on the thing
@@ -185,12 +189,14 @@ pub fn build(
     // reply buttons would stay invisible forever.
     row.add_css_class("message-row");
 
-    if options.grouped {
+    if own {
+        row.add_css_class("own-message");
+    } else if options.grouped {
         // Keep the text aligned with the messages above it.
-        row.append(&gtk::Box::builder().width_request(40).build());
+        row.append(&gtk::Box::builder().width_request(AVATAR).build());
     } else {
         let avatar = adw::Avatar::builder()
-            .size(40)
+            .size(AVATAR)
             .valign(gtk::Align::Start)
             .build();
         avatars.apply(&avatar, &author_id, &author_name);
@@ -218,8 +224,11 @@ pub fn build(
         .spacing(1)
         .hexpand(true)
         .build();
+    if own {
+        body.set_halign(gtk::Align::End);
+    }
 
-    if !options.grouped {
+    if !options.grouped && !own {
         let name = gtk::Button::builder().label(&author_name).build();
         name.add_css_class("flat");
         name.add_css_class("author-button");
@@ -288,15 +297,35 @@ pub fn build(
                 .filter(|name| !name.is_empty())
         }
     };
+    // The text in one bubble; cards, files and reactions go under it.
+    let bubble = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .halign(if own {
+            gtk::Align::End
+        } else {
+            gtk::Align::Start
+        })
+        .build();
+    bubble.add_css_class("bubble");
+    if own {
+        bubble.add_css_class("mine");
+    }
     for block in crate::markdown::parse_with(&post.message, &known) {
-        body.append(&render_block(block, avatars, actions));
+        bubble.append(&render_block(block, avatars, actions));
     }
 
     if post.is_edited() {
         let edited = gtk::Label::builder().label("(edited)").xalign(0.0).build();
         edited.add_css_class("message-timestamp");
         edited.add_css_class("dim-label");
-        body.append(&edited);
+        bubble.append(&edited);
+    }
+    if bubble.first_child().is_some() {
+        if own {
+            bubble.set_tooltip_text(Some(&format_time(post.create_at)));
+        }
+        body.append(&bubble);
     }
 
     // The calls plugin's card: live or ended, who, and a way in.
@@ -617,11 +646,23 @@ pub fn build(
         row.append(&overlay);
     }
     if let Some(receipt) = receipt {
-        row.append(&receipt);
+        if own {
+            // "Read" under your own bubble, on the right.
+            receipt.set_halign(gtk::Align::End);
+            body.append(&receipt);
+        } else {
+            row.append(&receipt);
+        }
     }
 
     row.upcast()
 }
+
+/// How wide a bubble's text may grow, in characters.
+const BUBBLE_CHARS: i32 = 30;
+
+/// The face beside a message (the approved sheet's 32 px).
+const AVATAR: i32 = 32;
 
 /// The post menu on a right click, or a long press on a touchscreen — the
 /// hover bar never shows without a pointer. Built on first use, like the
@@ -1564,6 +1605,8 @@ fn render_block(
     let label = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
+        // About the sheet's 270 px bubble at 15 px text.
+        .max_width_chars(BUBBLE_CHARS)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .selectable(message_text_is_selectable(cfg!(target_os = "android")))
         // Selectable labels select all their text when they take keyboard

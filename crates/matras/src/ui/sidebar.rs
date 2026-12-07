@@ -34,7 +34,6 @@ enum RowKey {
 pub struct ChannelSidebar {
     pub widget: adw::ToolbarView,
     categories: Rc<dyn Fn(String, RowAction)>,
-    search_button: gtk::ToggleButton,
     search_entry: gtk::SearchEntry,
     inbox_button: gtk::Button,
     inbox_badge: gtk::Label,
@@ -80,25 +79,62 @@ impl ChannelSidebar {
         let title = gtk::Label::builder()
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
-        title.add_css_class("heading");
+        title.add_css_class("team-title-label");
 
         let switcher = Switcher::new(on_select_team, on_status);
 
+        // Shoptalk (Homefront look): your face on the left, the team in the
+        // middle (tap it for the same popover: teams and account), a green +
+        // on the right. Search and the main menu sit at the bottom.
+        let title_content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(4)
+            .build();
+        title_content.append(&title);
+        let caret = gtk::Label::new(Some("▾"));
+        caret.add_css_class("team-title-caret");
+        title_content.append(&caret);
+        let title_button = gtk::Button::builder()
+            .child(&title_content)
+            .tooltip_text("Teams and Account")
+            .build();
+        title_button.add_css_class("flat");
+        title_button.add_css_class("team-title");
+        title_button.connect_clicked({
+            let menu = switcher.button.downgrade();
+            move |_| {
+                if let Some(menu) = menu.upgrade() {
+                    menu.popup();
+                }
+            }
+        });
+
         let header = adw::HeaderBar::builder()
-            .title_widget(&title)
+            .title_widget(&title_button)
             .show_end_title_buttons(false)
             .build();
+        header.add_css_class("channel-list-header");
         header.pack_start(&switcher.button);
 
-        // HeaderBar packs end children in reverse visual order. Build them
-        // menu, inbox, search so the visible order reads search, inbox, menu.
+        let new_menu = gtk::gio::Menu::new();
+        new_menu.append(Some("New Message…"), Some("win.quick-switch"));
+        new_menu.append(Some("New Channel…"), Some("win.new-channel"));
+        new_menu.append(Some("Browse Channels…"), Some("win.browse-channels"));
+        let new_button = gtk::MenuButton::builder()
+            .icon_name("list-add-symbolic")
+            .tooltip_text("New")
+            .menu_model(&new_menu)
+            .valign(gtk::Align::Center)
+            .build();
+        new_button.add_css_class("new-button");
+        header.pack_end(&new_button);
+
         // The main menu holds actions for the *list*, not any one channel;
         // the account and its teams are in the avatar's popover (Switcher).
         let menu = gtk::gio::Menu::new();
         let channels_section = gtk::gio::Menu::new();
+        channels_section.append(Some("Mentions and Threads"), Some("win.inbox"));
         channels_section.append(Some("Jump to…"), Some("win.quick-switch"));
-        channels_section.append(Some("New Channel…"), Some("win.new-channel"));
-        channels_section.append(Some("Browse Channels…"), Some("win.browse-channels"));
         channels_section.append(Some("New Category…"), Some("win.new-category"));
         channels_section.append(Some("Scheduled Messages"), Some("win.scheduled-posts"));
         menu.append_section(None, &channels_section);
@@ -119,77 +155,126 @@ impl ChannelSidebar {
             .tooltip_text("Main Menu")
             .menu_model(&menu)
             .primary(true)
+            .valign(gtk::Align::End)
             .build();
-        menu_button.add_css_class("flat");
-        header.pack_end(&menu_button);
+        menu_button.add_css_class("glass-round");
+
+        // --- chips: All, Unread, Favorites filter the list; Threads is the
+        // mentions and threads inbox, with its count.
+        let filter: Rc<Cell<ListFilter>> = Rc::new(Cell::new(ListFilter::All));
+        let chips = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .build();
+        chips.add_css_class("list-chips");
+        // Scrolls sideways when the counts make it wider than a phone,
+        // instead of making the whole window wider than the screen.
+        let chips_scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .child(&chips)
+            .build();
+        let mut group: Option<gtk::ToggleButton> = None;
+        for (label, which) in [
+            ("All", ListFilter::All),
+            ("Unread", ListFilter::Unread),
+            ("Favorites", ListFilter::Favorites),
+        ] {
+            let chip = gtk::ToggleButton::builder()
+                .label(label)
+                .active(which == ListFilter::All)
+                .build();
+            chip.add_css_class("chip");
+            if let Some(first) = &group {
+                chip.set_group(Some(first));
+            } else {
+                group = Some(chip.clone());
+            }
+            chip.connect_toggled({
+                let filter = filter.clone();
+                let list = list.downgrade();
+                move |chip| {
+                    if chip.is_active() {
+                        filter.set(which);
+                        if let Some(list) = list.upgrade() {
+                            list.invalidate_filter();
+                        }
+                    }
+                }
+            });
+            chips.append(&chip);
+        }
 
         let inbox_badge = gtk::Label::builder().visible(false).build();
-        inbox_badge.add_css_class("mention-badge");
-        inbox_badge.add_css_class("button-badge");
+        inbox_badge.add_css_class("chip-badge");
         let inbox_content = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(4)
+            .spacing(6)
             .build();
-        inbox_content.append(&gtk::Image::from_icon_name("mail-unread-symbolic"));
-        inbox_content.append(&inbox_badge);
+        // No count on the chip: the approved sheet has none, and with one the
+        // four chips no longer fit a phone. Rows carry their own counts.
+        inbox_content.append(&gtk::Label::new(Some("Threads")));
         let inbox_button = gtk::Button::builder()
             .child(&inbox_content)
             .tooltip_text("Mentions and Threads")
             .build();
-        inbox_button.add_css_class("flat");
-        inbox_button.set_visible(false);
+        inbox_button.add_css_class("chip");
         inbox_button.connect_clicked(move |_| on_inbox());
-        header.pack_end(&inbox_button);
+        chips.append(&inbox_button);
 
-        // A search bar rather than a dialog: it belongs to the list it filters
-        // into, and Escape puts it away without losing your place.
+        // --- search at the bottom, where a thumb is: typing narrows the list
+        // by name at once; Enter searches messages (the results panel).
         let search_entry = gtk::SearchEntry::builder()
-            .placeholder_text("Search messages, or file: to search attachments")
+            .placeholder_text("Search")
             .hexpand(true)
-            .search_delay(LIVE_SEARCH_DELAY_MS)
+            .search_delay(0)
+            .valign(gtk::Align::End)
             .build();
-        let search_bar = gtk::SearchBar::builder()
-            .child(&search_entry)
-            .key_capture_widget(&header)
-            .build();
-        let search_button = gtk::ToggleButton::builder()
-            .icon_name("system-search-symbolic")
-            .tooltip_text("Search Messages")
-            .build();
-        search_button.add_css_class("flat");
-        search_button
-            .bind_property("active", &search_bar, "search-mode-enabled")
-            .bidirectional()
-            .sync_create()
-            .build();
-        header.pack_end(&search_button);
-
-        // Live, but not per keystroke: a post search is a round trip to the
-        // server, so it waits for a pause in typing (`search-delay`) and for
-        // enough of a query to be worth asking about. Enter searches at once,
-        // whatever the length.
+        search_entry.add_css_class("glass-search");
         let on_search = Rc::new(on_search);
-        let last_search: Rc<RefCell<String>> = Rc::default();
         search_entry.connect_activate({
             let on_search = on_search.clone();
-            let last_search = last_search.clone();
             move |entry| {
                 if let Some(terms) = submitted_search_terms(entry.text().as_str()) {
-                    last_search.replace(terms.clone());
                     on_search(terms);
                 }
             }
         });
-        search_entry.connect_search_changed(move |entry| {
-            let Some(terms) = live_search_terms(entry.text().as_str()) else {
-                return;
-            };
-            // Enter may already have asked for exactly this.
-            if *last_search.borrow() != terms {
-                last_search.replace(terms.clone());
-                on_search(terms);
+        let name_query: Rc<RefCell<String>> = Rc::default();
+        search_entry.connect_search_changed({
+            let name_query = name_query.clone();
+            let list = list.downgrade();
+            move |entry| {
+                name_query.replace(entry.text().trim().to_lowercase());
+                if let Some(list) = list.upgrade() {
+                    list.invalidate_filter();
+                }
             }
         });
+        let empty = gtk::Label::builder()
+            .label("Nothing here")
+            .margin_top(24)
+            .build();
+        empty.add_css_class("dim-label");
+        list.set_placeholder(Some(&empty));
+        list.set_filter_func({
+            let filter = filter.clone();
+            let name_query = name_query.clone();
+            move |row| row_passes(row, filter.get(), &name_query.borrow())
+        });
+
+        let bottom = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .valign(gtk::Align::End)
+            .build();
+        bottom.add_css_class("list-bottom");
+        bottom.append(&search_entry);
+        bottom.append(&menu_button);
+        list.add_css_class("list-under-bottom");
+        let content = gtk::Overlay::builder().child(&scroller).build();
+        content.add_overlay(&bottom);
 
         // The call dock is the toolbar view's bottom bar rather than another
         // child of a box: that reserves its space, draws the separator, and
@@ -198,9 +283,10 @@ impl ChannelSidebar {
             .bottom_bar_style(adw::ToolbarStyle::RaisedBorder)
             .reveal_bottom_bars(false)
             .build();
+        widget.add_css_class("channel-list-page");
         widget.add_top_bar(&header);
-        widget.add_top_bar(&search_bar);
-        widget.set_content(Some(&scroller));
+        widget.add_top_bar(&chips_scroller);
+        widget.set_content(Some(&content));
         widget.add_bottom_bar(dock);
 
         let updating = Rc::new(RefCell::new(false));
@@ -237,7 +323,6 @@ impl ChannelSidebar {
             widget,
             inbox_button,
             inbox_badge,
-            search_button: search_button.clone(),
             search_entry: search_entry.clone(),
             categories: Rc::new(on_row_action),
             list,
@@ -251,7 +336,6 @@ impl ChannelSidebar {
 
     /// Opens the search bar and puts the cursor in it.
     pub fn focus_search(&self) {
-        self.search_button.set_active(true);
         self.search_entry.grab_focus();
     }
 
@@ -260,6 +344,16 @@ impl ChannelSidebar {
     /// activated with one click.
     pub fn navigation_state_changed(&self, collapsed: bool, showing_content: bool) {
         clear_selection_if_return(&self.list, collapsed, showing_content);
+    }
+
+    /// GtkListBox selects a row when keyboard focus moves into it, and
+    /// showing the list page on a phone moves focus into its first row. With
+    /// the category headings gone (one list), that row is a channel, so going
+    /// back from the empty start page opened it. On a phone (collapsed) the
+    /// list takes no keyboard focus; taps select without it, and the desktop
+    /// keeps arrow-key navigation.
+    pub fn set_phone(&self, phone: bool) {
+        self.list.set_can_focus(!phone);
     }
 
     pub fn set_inbox_button_visible(&self, visible: bool) {
@@ -321,6 +415,7 @@ impl ChannelSidebar {
 
         let mut rows: Vec<(RowKey, u64, gtk::ListBoxRow)> = Vec::new();
         for (category, channels) in groups {
+            let favorites = category.r#type == CategoryType::Favorites;
             let key = RowKey::Category(category.id.clone());
             // Custom categories can be renamed and deleted; the built-in ones
             // (Favourites, Channels, Direct Messages) cannot, and offering it
@@ -359,6 +454,7 @@ impl ChannelSidebar {
                         .filter(|status| !status.emoji.is_empty());
                     let row = channel_row(&channel, &title, icon, status, avatars, &st);
                     unsafe { row.set_data("channel-id", channel.id.clone()) };
+                    unsafe { row.set_data("row-favorite", favorites) };
                     attach_row_menu(&row, &channel.id, &st, &self.categories);
                     row
                 });
@@ -457,6 +553,13 @@ fn channel_revision(channel: &Channel, state: &crate::state::AppState, shared: u
     )
         .hash(&mut hash);
     state.drafts.contains_key(&channel.id).hash(&mut hash);
+    // The time and the last-message line (shoptalk #2).
+    channel.last_post_at.hash(&mut hash);
+    channel.purpose.hash(&mut hash);
+    state
+        .preview(&channel.id)
+        .map(|p| (&p.id, &p.message, p.update_at, &p.user_id))
+        .hash(&mut hash);
 
     if let Some(people) = state.active_calls.get(&channel.id) {
         people.hash(&mut hash);
@@ -523,6 +626,10 @@ fn sidebar_signature(
             // unrelated event happened to move the signature.
             state.drafts.contains_key(&channel.id).hash(&mut hash);
             state.channel_title(channel).hash(&mut hash);
+            state
+                .preview(&channel.id)
+                .map(|p| (&p.id, &p.message, p.update_at, &p.user_id))
+                .hash(&mut hash);
             if let Some(user_id) = channel.dm_teammate_id(&state.me.id) {
                 serde_json::to_vec(&state.users.get(user_id))
                     .unwrap_or_default()
@@ -550,13 +657,18 @@ pub(crate) fn inbox_requires_chat_navigation(collapsed: bool, showing_content: b
     collapsed && !showing_content
 }
 
-/// The pause in typing before a live search goes out.
+/// The pause in typing before a live search goes out. Upstream's search bar
+/// searched messages as you typed; Shoptalk's bottom field narrows the list
+/// by name instead and searches messages on Enter, so these are unused here
+/// but kept for upstream merges and their tests.
+#[allow(dead_code)]
 const LIVE_SEARCH_DELAY_MS: u32 = 300;
 /// Shorter queries wait for Enter: they match too much to be worth a request.
 const LIVE_SEARCH_MIN_CHARS: usize = 3;
 
 /// The query to search for while typing, if it is long enough. A `file:`
 /// prefix does not count towards the length.
+#[allow(dead_code)]
 fn live_search_terms(input: &str) -> Option<String> {
     let terms = submitted_search_terms(input)?;
     let query = terms.strip_prefix("file:").unwrap_or(&terms).trim();
@@ -910,7 +1022,7 @@ fn dm_avatar(
     display_name: &str,
     presence: Presence,
 ) -> gtk::Widget {
-    let avatar = adw::Avatar::builder().size(20).build();
+    let avatar = adw::Avatar::builder().size(44).build();
     avatars.apply(&avatar, user_id, display_name);
     super::profile::with_presence(&avatar, presence).upcast()
 }
@@ -927,56 +1039,34 @@ fn channel_row(
     let in_call = state.active_calls.get(&channel.id);
     let has_draft = state.drafts.contains_key(&channel.id);
 
-    // Public channels get a literal "#", the way Mattermost writes them; the
-    // rest get an icon. A glyph also sidesteps icon-theme gaps on minimal
-    // systems, where a missing SVG loader turns every symbolic icon into a
-    // broken-image box.
+    // Shoptalk (Homefront look, shoptalk #2): a 44 px face or colour tile, the
+    // name and the time on the first line, the last message and the count on
+    // the second, as Huddle lists conversations.
     let icon: gtk::Widget = match icon {
         Some(widget) => widget,
-        None => match channel.r#type {
-            ChannelType::Open => {
-                let hash = gtk::Label::new(Some("#"));
-                hash.add_css_class("dim-label");
-                hash.set_width_request(16);
-                hash.upcast()
-            }
-            _ => {
-                let image = gtk::Image::from_icon_name(channel_icon(&channel.r#type));
-                image.add_css_class("dim-label");
-                image.upcast()
-            }
-        },
+        None => channel_tile(channel, 44).upcast(),
     };
 
     let label = channel_name_label(title);
+    label.set_hexpand(true);
+    label.add_css_class("row-name");
 
-    let row_box = gtk::Box::builder()
+    let first = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(8)
-        .margin_top(4)
-        .margin_bottom(4)
+        .spacing(6)
         .build();
-    row_box.add_css_class("channel-row-content");
-    row_box.append(&icon);
-    row_box.append(&label);
-
+    first.append(&label);
     if let Some(status) = status {
         let chip = gtk::Label::new(Some(&crate::emoji::label(&status.emoji)));
         chip.add_css_class("custom-status");
         chip.set_tooltip_text(Some(&super::message::custom_status_tooltip(&status)));
-        row_box.append(&chip);
+        first.append(&chip);
     }
-
-    // Keep the custom-status emoji with the person's name and let the spare
-    // width carry unread counts and other trailing channel indicators.
-    row_box.append(&gtk::Box::builder().hexpand(true).build());
-
     // A call in this channel matters more than an unread badge, so it goes
     // first and is always shown.
     if let Some(people) = in_call {
-        row_box.append(&call_badge(people, avatars, state));
+        first.append(&call_badge(people, avatars, state));
     }
-
     // Something unsent here. Shown even on a muted channel: it is your own
     // text waiting, not someone else's noise.
     if has_draft {
@@ -984,26 +1074,67 @@ fn channel_row(
         pencil.set_pixel_size(12);
         pencil.add_css_class("dim-label");
         pencil.set_tooltip_text(Some("You have an unsent message here"));
-        row_box.append(&pencil);
+        first.append(&pencil);
+    }
+    let preview = state.preview(&channel.id);
+    let at = preview
+        .map(|p| p.create_at)
+        .unwrap_or(0)
+        .max(channel.last_post_at);
+    if at > 0 {
+        let time = gtk::Label::new(Some(&row_time(at)));
+        time.add_css_class("row-time");
+        time.add_css_class("numeric");
+        first.append(&time);
     }
 
+    let second = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    let line = gtk::Label::builder()
+        .label(preview_line(channel, preview, state))
+        .xalign(0.0)
+        .hexpand(true)
+        .single_line_mode(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    line.add_css_class("row-preview");
+    second.append(&line);
     if unread.mentions > 0 {
         let badge = gtk::Label::new(Some(&unread.mentions.to_string()));
-        badge.add_css_class("mention-badge");
+        badge.add_css_class("row-badge");
         badge.set_tooltip_text(Some(&mention_count(unread.mentions)));
         if unread.urgent {
             badge.add_css_class("urgent");
         }
-        row_box.append(&badge);
+        second.append(&badge);
     } else if unread.is_unread() && !unread.muted {
         // Unread without a mention is a dot, the way Fractal marks a room:
         // enough to notice, not enough to demand a number be read.
         let dot = gtk::Box::builder().valign(gtk::Align::Center).build();
         dot.add_css_class("unread-dot");
-        dot.add_css_class("dim-label");
         dot.set_tooltip_text(Some("Unread"));
-        row_box.append(&dot);
+        second.append(&dot);
     }
+
+    let text = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(1)
+        .valign(gtk::Align::Center)
+        .hexpand(true)
+        .build();
+    text.append(&first);
+    text.append(&second);
+
+    let row_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
+        .build();
+    row_box.add_css_class("channel-row-content");
+    icon.set_valign(gtk::Align::Center);
+    row_box.append(&icon);
+    row_box.append(&text);
 
     // Muted channels still show mentions, but not bold-for-messages: that is
     // exactly the rule the official clients use.
@@ -1015,14 +1146,15 @@ fn channel_row(
         row_box.add_css_class("dim-label");
     }
 
-    // Paint selection/hover on a wrapper around the content margins. This
-    // makes adjacent pills nearly meet without changing row height or moving
-    // the icon and label.
     let background = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     background.add_css_class("channel-row-background");
     background.append(&row_box);
 
     let row = gtk::ListBoxRow::builder().child(&background).build();
+    unsafe {
+        row.set_data("row-unread", unread.is_unread() || unread.mentions > 0);
+        row.set_data("row-name", title.to_lowercase());
+    }
     // The badge, the dot, the weight and the dimming are all visual; a
     // screen reader gets the same facts as words.
     let status = row_status(unread.mentions, unread.is_unread(), unread.muted, has_draft);
@@ -1030,6 +1162,145 @@ fn channel_row(
         row.update_property(&[gtk::accessible::Property::Description(&status)]);
     }
     row
+}
+
+/// A channel's square: a colour of its own (from its id, so it never
+/// changes) with "#", or a lock on grey for a private one.
+pub(super) fn channel_tile(channel: &Channel, size: i32) -> gtk::Box {
+    let tile = gtk::Box::builder()
+        .width_request(size)
+        .height_request(size)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .build();
+    tile.add_css_class("channel-tile");
+    tile.add_css_class(if size >= 40 {
+        "tile-large"
+    } else {
+        "tile-small"
+    });
+    let glyph: gtk::Widget = match channel.r#type {
+        ChannelType::Open => {
+            tile.add_css_class(TILE_COLOURS[tile_colour(&channel.id)]);
+            gtk::Label::new(Some("#")).upcast()
+        }
+        ChannelType::Private => {
+            tile.add_css_class("tile-private");
+            gtk::Image::from_icon_name("changes-prevent-symbolic").upcast()
+        }
+        ref kind => {
+            tile.add_css_class(TILE_COLOURS[tile_colour(&channel.id)]);
+            gtk::Image::from_icon_name(channel_icon(kind)).upcast()
+        }
+    };
+    glyph.set_hexpand(true);
+    glyph.set_halign(gtk::Align::Center);
+    glyph.set_valign(gtk::Align::Center);
+    tile.append(&glyph);
+    // The glyph expands to centre itself; that must not make the tile take
+    // a share of the row's spare width.
+    tile.set_hexpand(false);
+    tile
+}
+
+/// The tile colours of the approved sheet, in its order.
+const TILE_COLOURS: [&str; 6] = ["tile-0", "tile-1", "tile-2", "tile-3", "tile-4", "tile-5"];
+
+fn tile_colour(channel_id: &str) -> usize {
+    channel_id
+        .bytes()
+        .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b))) as usize
+        % TILE_COLOURS.len()
+}
+
+/// The row's time: the clock today, "Yesterday", the weekday this week,
+/// else the date ("Nov 13").
+fn row_time(millis: i64) -> String {
+    let Ok(then) = gtk::glib::DateTime::from_unix_local(millis / 1000) else {
+        return String::new();
+    };
+    let Ok(now) = gtk::glib::DateTime::now_local() else {
+        return String::new();
+    };
+    if then.ymd() == now.ymd() {
+        return super::message::format_time(millis);
+    }
+    if now.add_days(-1).is_ok_and(|y| y.ymd() == then.ymd()) {
+        return "Yesterday".to_string();
+    }
+    let format = if now.difference(&then).as_seconds() < 6 * 86_400 {
+        "%a"
+    } else {
+        "%b %e"
+    };
+    then.format(format)
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+}
+
+/// The second line: who said what last ("Lena: …" in a channel, "You: …"
+/// for your own), or the channel's purpose before anyone has.
+fn preview_line(
+    channel: &Channel,
+    post: Option<&mattermost_api::models::Post>,
+    state: &crate::state::AppState,
+) -> String {
+    let Some(post) = post else {
+        return channel.purpose.lines().next().unwrap_or("").to_string();
+    };
+    let mut text: String = post
+        .message
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.is_empty() {
+        text = if post.r#type == gomon::plugin::POST_TYPE {
+            "Call".to_string()
+        } else if !post.file_ids.is_empty() {
+            "Sent a file".to_string()
+        } else {
+            "Sent a message".to_string()
+        };
+    }
+    let who = if post.user_id == state.me.id {
+        Some("You".to_string())
+    } else if channel.dm_teammate_id(&state.me.id).is_some() {
+        None
+    } else {
+        state
+            .author_name(post)
+            .split_whitespace()
+            .next()
+            .map(str::to_string)
+    };
+    match who {
+        Some(who) => format!("{who}: {text}"),
+        None => text,
+    }
+}
+
+/// Which rows the chips leave in the list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ListFilter {
+    All,
+    Unread,
+    Favorites,
+}
+
+/// Category headings are not shown (one list, as the approved sheet draws
+/// it); channel rows pass the chip and the name typed in the search field.
+fn row_passes(row: &gtk::ListBoxRow, filter: ListFilter, name_query: &str) -> bool {
+    let Some(name) = (unsafe { row.data::<String>("row-name") }) else {
+        return false;
+    };
+    let name = unsafe { name.as_ref() };
+    let flag = |key: &str| unsafe { row.data::<bool>(key) }.is_some_and(|v| unsafe { *v.as_ref() });
+    let chip = match filter {
+        ListFilter::All => true,
+        ListFilter::Unread => flag("row-unread"),
+        ListFilter::Favorites => flag("row-favorite"),
+    };
+    chip && (name_query.is_empty() || name.contains(name_query))
 }
 
 fn mention_count(n: i64) -> String {
@@ -1159,7 +1430,8 @@ impl Switcher {
         on_select_team: impl Fn(String) + 'static,
         on_status: impl Fn(String) + 'static,
     ) -> Self {
-        let avatar = adw::Avatar::builder().size(24).build();
+        // 36 px: the approved sheet's own face in the top row.
+        let avatar = adw::Avatar::builder().size(36).build();
         let avatar_dot = presence_dot(avatar.size());
         let header_dot = super::profile::header_presence_badge_size(avatar.size());
         avatar_dot.set_size_request(header_dot, header_dot);
