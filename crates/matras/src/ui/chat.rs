@@ -329,6 +329,42 @@ struct FeedView {
     pending_scroll: Rc<Cell<Option<(u64, u32)>>>,
     /// Bumped by every programmatic scroll; the later request wins.
     scroll_epoch: Rc<Cell<u64>>,
+    /// Set while only the newest items are in the list: the fingerprint of
+    /// the first one shown (see [`TRIM_KEEP`]).
+    trim: Rc<Cell<Option<u64>>>,
+    /// Everything the list would show untrimmed, as last drawn.
+    all_items: Rc<RefCell<Vec<FeedItem>>>,
+}
+
+/// A conversation opened for the first time shows its newest items only,
+/// when it has more than [`TRIM_FROM`]: GtkListView keeps up to 200 rows
+/// alive, so a 60-message channel otherwise builds and measures every one of
+/// them before it is on screen. The rest are added from memory the moment the
+/// reader scrolls toward them, before any request goes to the server.
+const TRIM_KEEP: usize = 25;
+const TRIM_FROM: usize = 35;
+
+/// Puts back the items a trimmed list left out, above what it shows. Returns
+/// whether there were any.
+fn untrim(
+    trim: &Cell<Option<u64>>,
+    all_items: &RefCell<Vec<FeedItem>>,
+    messages: &gtk::gio::ListStore,
+) -> bool {
+    let Some(first) = trim.take() else {
+        return false;
+    };
+    let items = all_items.borrow();
+    let Some(k) = items.iter().position(|item| item.fingerprint() == first) else {
+        return false;
+    };
+    let hidden: Vec<glib::BoxedAnyObject> = items[..k]
+        .iter()
+        .cloned()
+        .map(glib::BoxedAnyObject::new)
+        .collect();
+    messages.splice(0, 0, &hidden);
+    !hidden.is_empty()
 }
 
 /// What every feed list shares, to build another one.
@@ -476,6 +512,8 @@ fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
         });
     }
 
+    let trim: Rc<Cell<Option<u64>>> = Rc::default();
+    let all_items: Rc<RefCell<Vec<FeedItem>>> = Rc::default();
     let pinned_to_bottom = Rc::new(RefCell::new(true));
     let pagination_armed = Rc::new(Cell::new(true));
     {
@@ -485,6 +523,9 @@ fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
         let forward_armed = Cell::new(true);
         let on_scrollback = parts.on_scrollback.clone();
         let on_scrollforward = parts.on_scrollforward.clone();
+        let trim = trim.clone();
+        let all_items = all_items.clone();
+        let messages = messages.clone();
         scroller.vadjustment().connect_value_changed(move |adj| {
             let was_pinned = *pinned.borrow();
             let at_bottom = at_live_edge(adj);
@@ -517,7 +558,17 @@ fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
                 && adj.upper() > adj.page_size()
             {
                 pagination_armed.set(false);
-                on_scrollback();
+                // Items left out of a trimmed list come first, from memory;
+                // only a list that holds all it has asks the server.
+                if trim.get().is_some() {
+                    let (trim, all_items, messages) =
+                        (trim.clone(), all_items.clone(), messages.clone());
+                    glib::idle_add_local_once(move || {
+                        untrim(&trim, &all_items, &messages);
+                    });
+                } else {
+                    on_scrollback();
+                }
             }
             // Edge-triggered the same way: once per arrival at the bottom.
             if !at_bottom {
@@ -533,7 +584,17 @@ fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
         let pending_scroll = pending_scroll.clone();
         let scroll_epoch = scroll_epoch.clone();
         let list = message_list.clone();
+        let (trim, all_items, messages) = (trim.clone(), all_items.clone(), messages.clone());
         move |adj| {
+            // A trimmed list too short to scroll toward the rest gets it now.
+            if trim.get().is_some() && adj.page_size() > 0.0 && adj.upper() < adj.page_size() * 2.0
+            {
+                let (trim, all_items, messages) =
+                    (trim.clone(), all_items.clone(), messages.clone());
+                glib::idle_add_local_once(move || {
+                    untrim(&trim, &all_items, &messages);
+                });
+            }
             if scroll_trace_enabled() {
                 tracing::info!(
                     target: "matras::scroll",
@@ -582,6 +643,8 @@ fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
         pagination_armed,
         pending_scroll,
         scroll_epoch,
+        trim,
+        all_items,
     })
 }
 
@@ -1495,7 +1558,22 @@ impl ChatView {
     /// Scrolls the feed so a particular message is in view and briefly
     /// highlights it. Returns false when that message is not on screen — the
     /// caller then knows it has to fetch further back first.
+    /// A jump to a post the trimmed list left out puts the rest back first.
+    fn untrim_for(&self, post_id: &str) {
+        let feed = self.feed();
+        if feed.trim.get().is_none() {
+            return;
+        }
+        let shown = (0..feed.messages.n_items())
+            .filter_map(|position| model_item(&feed.messages, position))
+            .any(|item| item.post_id() == Some(post_id));
+        if !shown {
+            untrim(&feed.trim, &feed.all_items, &feed.messages);
+        }
+    }
+
     pub fn scroll_to_post(&self, post_id: &str) -> bool {
+        self.untrim_for(post_id);
         let Some(position) = (0..self.feed().messages.n_items()).find(|&position| {
             model_item(&self.feed().messages, position)
                 .and_then(|i| i.post_id().map(str::to_owned))
@@ -1602,6 +1680,7 @@ impl ChatView {
     /// This is an explicit navigation operation, not pagination compensation;
     /// normal kinetic scrolling never writes Adjustment.value.
     pub fn restore_anchor(&self, post_id: &str) -> bool {
+        self.untrim_for(post_id);
         let Some(position) = (0..self.feed().messages.n_items()).find(|&position| {
             model_item(&self.feed().messages, position)
                 .and_then(|item| item.post_id().map(str::to_owned))
@@ -1796,6 +1875,21 @@ impl ChatView {
             actions: actions.clone(),
         });
 
+        let feed = self.feed();
+        let items = {
+            *feed.all_items.borrow_mut() = items.clone();
+            match feed
+                .trim
+                .get()
+                .and_then(|first| items.iter().position(|item| item.fingerprint() == first))
+            {
+                Some(k) => items[k..].to_vec(),
+                None => {
+                    feed.trim.set(None);
+                    items
+                }
+            }
+        };
         let old: Vec<u64> = (0..self.feed().messages.n_items())
             .filter_map(|position| model_item(&self.feed().messages, position))
             .map(|item| item.fingerprint())
@@ -2123,6 +2217,7 @@ impl ChatView {
         drop(st);
 
         self.set_inbox_count(inbox_count);
+        let has_anchor = state.borrow().scroll_anchors.contains_key(&channel_id);
         let items = build_feed_items(
             &posts,
             state,
@@ -2142,6 +2237,18 @@ impl ChatView {
                 model_items = self.feed().messages.n_items(),
                 "scroll trace"
             );
+        }
+        // A list being filled for the first time starts with the newest
+        // items only, unless it has to show something further up: the unread
+        // line, or where the reader left off.
+        if !same_channel
+            && self.feed().messages.n_items() == 0
+            && unread_since.is_none()
+            && !has_anchor
+            && items.len() > TRIM_FROM
+        {
+            let first = items[items.len() - TRIM_KEEP].fingerprint();
+            self.feed().trim.set(Some(first));
         }
         self.replace_feed(items, state, avatars, actions);
 
@@ -2946,6 +3053,28 @@ mod tests {
     #[test]
     fn an_emptied_list_removes_everything() {
         assert_eq!(splice_window(&[1, 2, 3], &[]), (0, 3, 0));
+    }
+
+    #[test]
+    fn untrim_puts_the_left_out_items_back_above_in_order() {
+        let day = |d: &str| FeedItem::Day(d.to_string());
+        let all = vec![day("a"), day("b"), day("c"), day("d")];
+        let store = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
+        for item in &all[2..] {
+            store.append(&glib::BoxedAnyObject::new(item.clone()));
+        }
+        let trim = Cell::new(Some(all[2].fingerprint()));
+        let all_items = RefCell::new(all.clone());
+        assert!(untrim(&trim, &all_items, &store));
+        assert_eq!(trim.get(), None);
+        let shown: Vec<u64> = (0..store.n_items())
+            .filter_map(|p| model_item(&store, p))
+            .map(|i| i.fingerprint())
+            .collect();
+        let want: Vec<u64> = all.iter().map(FeedItem::fingerprint).collect();
+        assert_eq!(shown, want);
+        // Nothing more to put back.
+        assert!(!untrim(&trim, &all_items, &store));
     }
 
     #[test]
