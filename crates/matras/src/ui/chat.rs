@@ -336,6 +336,9 @@ struct FeedView {
     trim: Rc<Cell<Option<u64>>>,
     /// Everything the list would show untrimmed, as last drawn.
     all_items: Rc<RefCell<Vec<FeedItem>>>,
+    /// Set until the list's first fill that runs to the newest message, the
+    /// one fill that may be trimmed.
+    fresh: Cell<bool>,
 }
 
 /// A conversation opened for the first time shows its newest items only,
@@ -647,6 +650,7 @@ fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
         scroll_epoch,
         trim,
         all_items,
+        fresh: Cell::new(true),
     })
 }
 
@@ -1217,6 +1221,7 @@ impl ChatView {
                     None => build_feed_view(&self.feed_parts, &self.feed_stack),
                 };
                 *view.channel.borrow_mut() = channel_id.to_string();
+                view.fresh.set(true);
                 (view, false)
             }
         };
@@ -2289,16 +2294,17 @@ impl ChatView {
             .iter()
             .position(|item| matches!(item, FeedItem::Unread))
             .is_none_or(|at| at + TRIM_KEEP >= items.len());
-        // No posts yet, not "a different channel": a channel seen for the
-        // first time is filled when its posts arrive, after the list was
-        // built holding only its "loading" or "no messages" line.
-        let feed = self.feed();
-        let no_posts = (0..feed.messages.n_items())
-            .filter_map(|position| model_item(&feed.messages, position))
-            .all(|item| item.post_id().is_none());
-        if no_posts && unread_kept && !has_anchor && items.len() > TRIM_FROM {
-            let first = items[items.len() - TRIM_KEEP].fingerprint();
-            self.feed().trim.set(Some(first));
+        // Once per list, on its first fill that runs to the newest message: a
+        // channel seen for the first time is built while its posts load
+        // (with a "loading" line, or a post or two from the local store) and
+        // filled when the server answers.
+        let full = at_latest && !posts.is_empty();
+        if self.feed().fresh.get() && full {
+            self.feed().fresh.set(false);
+            if unread_kept && !has_anchor && items.len() > TRIM_FROM {
+                let first = items[items.len() - TRIM_KEEP].fingerprint();
+                self.feed().trim.set(Some(first));
+            }
         }
         self.replace_feed(items, state, avatars, actions);
 
