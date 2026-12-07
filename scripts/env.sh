@@ -35,7 +35,9 @@ package() {
   $strip "$B/files/bin/$APP_BIN"
   install -Dm644 "$R/data/$APP_ID.desktop" "$B/files/share/applications/$APP_ID.desktop"
   install -Dm644 "$R/data/$APP_ID.metainfo.xml" "$B/files/share/metainfo/$APP_ID.metainfo.xml"
-  for s in 128 256; do
+  # Every size the launcher and About use, each drawn from the SVG (sharper at 32-64 px than a
+  # scaled-down 128).
+  for s in 32 48 64 128 256 512; do
     mkdir -p "$B/files/share/icons/hicolor/${s}x${s}/apps"
     rsvg-convert -w $s -h $s -o "$B/files/share/icons/hicolor/${s}x${s}/apps/$APP_ID.png" \
       "$R/data/icons/hicolor/scalable/apps/$APP_ID.svg"

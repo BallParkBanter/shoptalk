@@ -42,10 +42,7 @@ modules:
       - install -Dm755 target/release/matras /app/bin/shoptalk
       - install -Dm644 data/io.github.ballparkbanter.Shoptalk.desktop /app/share/applications/io.github.ballparkbanter.Shoptalk.desktop
       - install -Dm644 data/io.github.ballparkbanter.Shoptalk.metainfo.xml /app/share/metainfo/io.github.ballparkbanter.Shoptalk.metainfo.xml
-      - rsvg-convert -w 128 -h 128 -o icon-128.png data/icons/hicolor/scalable/apps/io.github.ballparkbanter.Shoptalk.svg
-      - rsvg-convert -w 256 -h 256 -o icon-256.png data/icons/hicolor/scalable/apps/io.github.ballparkbanter.Shoptalk.svg
-      - install -Dm644 icon-128.png /app/share/icons/hicolor/128x128/apps/io.github.ballparkbanter.Shoptalk.png
-      - install -Dm644 icon-256.png /app/share/icons/hicolor/256x256/apps/io.github.ballparkbanter.Shoptalk.png
+      - for s in 32 48 64 128 256 512; do rsvg-convert -w $s -h $s -o icon-$s.png data/icons/hicolor/scalable/apps/io.github.ballparkbanter.Shoptalk.svg; install -Dm644 icon-$s.png /app/share/icons/hicolor/${s}x${s}/apps/io.github.ballparkbanter.Shoptalk.png; done
     sources:
       - type: dir
         path: .
