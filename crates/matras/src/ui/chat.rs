@@ -2204,7 +2204,12 @@ impl ChatView {
         self.stack
             .set_visible_child_name(if waiting { "loading" } else { "conversation" });
         let title = st.channel_title(&channel);
-        self.placeholder.set_label(&format!("Write to {title}"));
+        // As the approved sheet writes it (shoptalk #2).
+        self.placeholder.set_label(&match channel.r#type {
+            mattermost_api::models::ChannelType::Open
+            | mattermost_api::models::ChannelType::Private => format!("Message #{title}"),
+            _ => format!("Message {title}"),
+        });
         self.title.set_text(&title);
         if *self.header_channel.borrow() != channel_id || self.header_icon.first_child().is_none() {
             while let Some(child) = self.header_icon.first_child() {

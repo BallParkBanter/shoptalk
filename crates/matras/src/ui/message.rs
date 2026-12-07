@@ -658,6 +658,12 @@ pub fn build(
     row.upcast()
 }
 
+/// How wide a link card's picture may be, in pixels.
+const LINK_CARD_WIDTH: i32 = 230;
+
+/// How wide a link card's text may grow, in characters.
+const LINK_CARD_CHARS: i32 = 27;
+
 /// How wide a bubble's text may grow, in characters.
 const BUBBLE_CHARS: i32 = 30;
 
@@ -1095,6 +1101,8 @@ fn link_preview(
         .label(&title)
         .xalign(0.0)
         .wrap(true)
+        // The approved sheet's 250 px card (shoptalk #2).
+        .max_width_chars(LINK_CARD_CHARS)
         .build();
     heading.add_css_class("heading");
 
@@ -1103,6 +1111,7 @@ fn link_preview(
         .spacing(2)
         .build();
     card.add_css_class("permalink-card");
+    card.add_css_class("link-card");
 
     // The site's own picture for the page, above its title, as every client
     // draws a link card. Sized from what the server measured, so the card
@@ -1116,6 +1125,12 @@ fn link_preview(
                 .unwrap_or(0) as i32
         };
         let (width, height) = link_image_size(dim("width"), dim("height"));
+        // No wider than the approved sheet's 250 px card (shoptalk #2).
+        let (width, height) = if width > LINK_CARD_WIDTH {
+            (LINK_CARD_WIDTH, height * LINK_CARD_WIDTH / width.max(1))
+        } else {
+            (width, height)
+        };
         let picture = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Cover)
             .height_request(height)
@@ -1146,13 +1161,19 @@ fn link_preview(
             .xalign(0.0)
             .wrap(true)
             .lines(3)
+            .max_width_chars(LINK_CARD_CHARS)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
         body.add_css_class("dim-label");
+        body.add_css_class("link-card-text");
         card.append(&body);
     }
 
-    let open = gtk::Button::builder().child(&card).build();
+    let open = gtk::Button::builder()
+        .child(&card)
+        // As wide as the card, not the row (shoptalk #2).
+        .halign(gtk::Align::Start)
+        .build();
     open.add_css_class("flat");
     open.add_css_class("permalink-button");
     let url = if embed.url.is_empty() {
