@@ -1717,6 +1717,25 @@ fn table(header: &[String], rows: &[Vec<String>], actions: &MessageActions) -> g
                 .clamp(MIN_CHARS, MAX_CHARS)
         })
         .collect();
+    // Shoptalk: a table fits the bubble (about TABLE_CHARS across) when it
+    // can: the columns shrink in proportion, never below their longest word,
+    // and the cells wrap. A table that still does not fit scrolls sideways,
+    // but on a phone the drag over its text selects instead of scrolling,
+    // so fitting is what makes it readable (shoptalk #2).
+    let longest_word: Vec<i32> = (0..columns)
+        .map(|c| {
+            all.iter()
+                .filter_map(|r| r.get(c))
+                .flat_map(|m| m.split_whitespace().map(|w| visible(w)).collect::<Vec<_>>())
+                .max()
+                .unwrap_or(0)
+                .clamp(MIN_CHARS, MAX_CHARS)
+        })
+        .collect();
+    let widths = fit_columns(&widths, &longest_word, TABLE_CHARS);
+    if widths.iter().sum::<i32>() > TABLE_CHARS + TABLE_SLACK {
+        return table_records(header, rows, actions);
+    }
 
     let grid = gtk::Grid::builder().halign(gtk::Align::Start).build();
     grid.add_css_class("md-table");
@@ -1755,6 +1774,68 @@ fn table(header: &[String], rows: &[Vec<String>], actions: &MessageActions) -> g
         .build();
     scroller.add_css_class("md-table-frame");
     scroller.upcast()
+}
+
+/// How many characters across a table in a bubble may be.
+const TABLE_CHARS: i32 = 26;
+
+/// How far past `TABLE_CHARS` a table may still be drawn as a table.
+const TABLE_SLACK: i32 = 4;
+
+/// A table too wide for a bubble even with its columns shrunk to their longest
+/// words, drawn as one small record per row: each cell under its column's
+/// name. Nothing to scroll sideways, which a finger could not do over text.
+fn table_records(header: &[String], rows: &[Vec<String>], actions: &MessageActions) -> gtk::Widget {
+    let records = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .build();
+    records.add_css_class("md-records");
+    for row in rows {
+        let record = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(1)
+            .build();
+        record.add_css_class("md-record");
+        for (c, cell) in row.iter().enumerate() {
+            let line = gtk::Label::builder()
+                .xalign(0.0)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .max_width_chars(BUBBLE_CHARS)
+                .selectable(message_text_is_selectable(cfg!(target_os = "android")))
+                .can_focus(false)
+                .build();
+            let name = header.get(c).map(String::as_str).unwrap_or_default();
+            line.set_markup(&if name.is_empty() {
+                cell.clone()
+            } else {
+                format!("<b>{name}</b>  {cell}")
+            });
+            line.add_css_class("md-record-line");
+            line.connect_activate_link({
+                let actions = actions.clone();
+                move |label, url| follow_link(label, url, &actions)
+            });
+            record.append(&line);
+        }
+        records.append(&record);
+    }
+    records.upcast()
+}
+
+/// Shrinks column widths (in characters) in proportion until they add up to
+/// `budget`, keeping each at least its `floor`.
+fn fit_columns(widths: &[i32], floor: &[i32], budget: i32) -> Vec<i32> {
+    let total: i32 = widths.iter().sum();
+    if total <= budget || total == 0 {
+        return widths.to_vec();
+    }
+    widths
+        .iter()
+        .zip(floor)
+        .map(|(&w, &f)| ((w * budget) / total).max(f.min(w)))
+        .collect()
 }
 
 fn code_scroller(label: &gtk::Label) -> gtk::ScrolledWindow {
@@ -3347,6 +3428,16 @@ mod word_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wide_table_shrinks_to_the_bubble_but_keeps_whole_words() {
+        // "Priority | Change" with long change texts: 8 + 28 across.
+        assert_eq!(fit_columns(&[8, 28], &[8, 9], 26), vec![8, 20]);
+        // Already fits: unchanged.
+        assert_eq!(fit_columns(&[6, 10], &[6, 5], 26), vec![6, 10]);
+        // Never below the longest word.
+        assert_eq!(fit_columns(&[28, 28], &[20, 4], 26), vec![20, 13]);
+    }
 
     #[test]
     fn long_code_lines_scroll_without_widening_the_message_pane() {

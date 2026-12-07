@@ -306,8 +306,21 @@ banner.call-banner button {
   opacity: 0.7;
 }
 
+/* A table too wide for a bubble, as one record per row. */
+.md-record {
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(237, 248, 244, 0.06);
+}
+.md-record-line {
+  font-size: 14px;
+}
+
 /* ── composer ────────────────────────────────────────────────────────── */
 .chat-input-backdrop {
+  /* Opaque: the list ends under it, and nothing may show through or
+     around the round buttons (the sheet's composer sits on black). */
+  background-color: #000000;
   background-image: none;
 }
 .composer-row {
