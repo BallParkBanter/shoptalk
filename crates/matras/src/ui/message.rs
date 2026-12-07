@@ -1764,6 +1764,10 @@ fn code_scroller(label: &gtk::Label) -> gtk::ScrolledWindow {
         .vscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
         .propagate_natural_width(CODE_SCROLLER_PROPAGATES_NATURAL_WIDTH)
+        // In a bubble, which is only as wide as what it holds, a scroller
+        // that does not propagate its width collapsed to a sliver; it gets
+        // the width of a phone's bubble instead (shoptalk #2).
+        .min_content_width(CODE_MIN_WIDTH)
         .child(label)
         .build();
     scroller.add_css_class("message-code-frame");
@@ -1771,6 +1775,10 @@ fn code_scroller(label: &gtk::Label) -> gtk::ScrolledWindow {
 }
 
 const CODE_SCROLLER_PROPAGATES_NATURAL_WIDTH: bool = false;
+
+/// A code block's width in a bubble: the approved sheet's 270 px bubble less
+/// its padding.
+const CODE_MIN_WIDTH: i32 = 240;
 
 /// Marks put into the text so the buffer can be found again after the markup
 /// has been parsed: where a picture goes, and where a link starts and ends.
