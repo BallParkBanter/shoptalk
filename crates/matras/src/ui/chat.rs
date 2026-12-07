@@ -127,6 +127,8 @@ type VisiblePosts = Rc<RefCell<Vec<(String, glib::WeakRef<gtk::Widget>)>>>;
 pub struct ChatView {
     pub widget: adw::ToolbarView,
     title: gtk::Label,
+    /// The channel tile or the person's face beside the title.
+    header_icon: gtk::Box,
     subtitle: gtk::Label,
     /// What the subtitle is made of: the channel's topic, a DM partner's
     /// presence, and (channel id, members, online) once counted.
@@ -730,12 +732,27 @@ impl ChatView {
         subtitle.add_css_class("channel-header-subtitle");
         subtitle.add_css_class("dim-label");
 
-        let title_box = gtk::Box::builder()
+        let name_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .valign(gtk::Align::Center)
             .build();
-        title_box.append(&title);
-        title_box.append(&subtitle);
+        title.set_xalign(0.0);
+        subtitle.set_xalign(0.0);
+        name_box.append(&title);
+        name_box.append(&subtitle);
+        // Shoptalk (Homefront look): the channel's tile or the person's face
+        // beside the name, left-aligned after the back button.
+        let header_icon = gtk::Box::builder().valign(gtk::Align::Center).build();
+        let title_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .hexpand(true)
+            .halign(gtk::Align::Fill)
+            .valign(gtk::Align::Center)
+            .build();
+        title_box.add_css_class("chat-title");
+        title_box.append(&header_icon);
+        title_box.append(&name_box);
         // The header is the way to whoever this conversation is with.
         let header_click = gtk::GestureClick::new();
         header_click.connect_released(move |gesture, _, _, _| {
@@ -751,7 +768,8 @@ impl ChatView {
             .tooltip_text("Start or Join Call")
             .sensitive(false)
             .build();
-        call_button.add_css_class("flat");
+        call_button.add_css_class("header-round");
+        call_button.set_valign(gtk::Align::Center);
         let on_call = std::rc::Rc::new(on_call);
         call_button.connect_clicked({
             let on_call = on_call.clone();
@@ -778,7 +796,13 @@ impl ChatView {
         inbox_button.set_visible(false);
         inbox_button.connect_clicked(move |_| on_inbox());
 
-        let header = adw::HeaderBar::builder().title_widget(&title_box).build();
+        // Packed at the start, not as the (centred) title: the approved sheet
+        // has the tile and name left-aligned right after the back button.
+        let header = adw::HeaderBar::builder()
+            .title_widget(&gtk::Box::new(gtk::Orientation::Horizontal, 0))
+            .build();
+        header.pack_start(&title_box);
+        header.add_css_class("chat-header");
         // Agents live in the channel menu, in a section that stays empty
         // unless the server actually has one to ask: a summary of here, or a
         // conversation with it. The header keeps room for the title on a phone.
@@ -806,7 +830,8 @@ impl ChatView {
             .tooltip_text("Channel Menu")
             .menu_model(&channel_menu)
             .build();
-        channel_button.add_css_class("flat");
+        channel_button.add_css_class("header-round");
+        channel_button.set_valign(gtk::Align::Center);
         channel_button.insert_action_group("agent", Some(&agent_actions));
 
         // On a phone the header buttons move into the channel menu (see
@@ -1126,6 +1151,7 @@ impl ChatView {
         ChatView {
             widget,
             title,
+            header_icon,
             subtitle,
             topic: RefCell::default(),
             presence_line: RefCell::default(),
@@ -1291,7 +1317,9 @@ impl ChatView {
         let topic = self.topic.borrow();
         let line = match (self.presence_line.borrow().clone(), people) {
             (Some(presence), _) => presence,
-            (None, Some(people)) if topic.is_empty() => people,
+            // The approved sheet's header says "12 members" (shoptalk #2); the
+            // topic shows until the count has arrived.
+            (None, Some(people)) => people,
             _ => topic.clone(),
         };
         self.subtitle.set_visible(!line.is_empty());
@@ -1490,7 +1518,8 @@ impl ChatView {
             Some(n) => {
                 self.call_banner.set_title(&match n {
                     0 => "Call starting".to_string(),
-                    n => format!("{n} {} in the call", super::participants_word(n)),
+                    1 => "Call in progress · 1 person".to_string(),
+                    n => format!("Call in progress · {n} people"),
                 });
                 self.call_banner.set_revealed(true);
             }
@@ -1534,7 +1563,9 @@ impl ChatView {
         let compact = self.compact_header.get();
         let inbox = self.inbox_wanted.get();
         self.inbox_button.set_visible(inbox && !compact);
-        self.call_button.set_visible(!compact);
+        // The approved sheet keeps the call button in the phone's header
+        // (back, channel, call, menu); only the inbox moves to the menu.
+        self.call_button.set_visible(true);
         self.header_section.remove_all();
         if !compact {
             return;
@@ -1547,12 +1578,6 @@ impl ChatView {
             self.header_section
                 .append(Some(&label), Some("header.inbox"));
         }
-        let call = self
-            .call_button
-            .tooltip_text()
-            .map(|t| t.to_string())
-            .unwrap_or_else(|| "Start or Join Call".to_string());
-        self.header_section.append(Some(&call), Some("header.call"));
     }
 
     /// Scrolls the feed so a particular message is in view and briefly
@@ -2181,6 +2206,20 @@ impl ChatView {
         let title = st.channel_title(&channel);
         self.placeholder.set_label(&format!("Write to {title}"));
         self.title.set_text(&title);
+        if *self.header_channel.borrow() != channel_id || self.header_icon.first_child().is_none() {
+            while let Some(child) = self.header_icon.first_child() {
+                self.header_icon.remove(&child);
+            }
+            let icon: gtk::Widget = match channel.dm_teammate_id(&st.me.id) {
+                Some(mate) => {
+                    let face = adw::Avatar::builder().size(32).build();
+                    avatars.apply(&face, mate, &title);
+                    face.upcast()
+                }
+                None => super::sidebar::channel_tile(&channel, 32).upcast(),
+            };
+            self.header_icon.append(&icon);
+        }
         *self.topic.borrow_mut() = channel.header.lines().next().unwrap_or("").to_string();
         *self.presence_line.borrow_mut() = channel
             .dm_teammate_id(&st.me.id)
@@ -2835,7 +2874,8 @@ fn composer_options_menu() -> adaptive_menu::Menu {
 
 fn composer_options_button(menu: adaptive_menu::Menu) -> gtk::ToggleButton {
     let (button, _) = adaptive_menu::menu_button(
-        "view-grid-symbolic",
+        // The approved sheet's "+" (Shoptalk); upstream draws a grid.
+        "list-add-symbolic",
         "More Message Options",
         menu,
         "Message Options",

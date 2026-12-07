@@ -392,6 +392,18 @@ fn load_css() {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     }
+    // Shoptalk: the Homefront look, dark, over upstream's stylesheet
+    // (shoptalk #2).
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+    let homefront = gtk::CssProvider::new();
+    homefront.load_from_string(include_str!("homefront.css"));
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &homefront,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+        );
+    }
 }
 
 #[cfg(test)]

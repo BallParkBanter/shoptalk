@@ -1,0 +1,326 @@
+/* Shoptalk: the Homefront look (shoptalk #2). Loaded after style.css.
+   Every number here comes from the approved sheet,
+   ~/homefront-gallery/mockups/2026-12-06-matras/sheet.html, as listed in
+   docs/mockup-specs/channel-list.md and chat.md. Upstream's style.css is not
+   edited, so upstream merges stay clean. */
+
+/* ── colours ─────────────────────────────────────────────────────────── */
+@define-color window_bg_color #000000;
+@define-color view_bg_color #000000;
+@define-color sidebar_bg_color #000000;
+@define-color headerbar_bg_color #000000;
+@define-color window_fg_color #EDF8F4;
+@define-color view_fg_color #EDF8F4;
+@define-color sidebar_fg_color #EDF8F4;
+@define-color headerbar_fg_color #EDF8F4;
+@define-color accent_color #29D694;
+@define-color accent_bg_color #29D694;
+@define-color accent_fg_color #06140E;
+@define-color card_bg_color #1E2322;
+:root {
+  --window-bg-color: #000000;
+  --view-bg-color: #000000;
+  --sidebar-bg-color: #000000;
+  --headerbar-bg-color: #000000;
+  --window-fg-color: #EDF8F4;
+  --view-fg-color: #EDF8F4;
+  --sidebar-fg-color: #EDF8F4;
+  --headerbar-fg-color: #EDF8F4;
+  --accent-color: #29D694;
+  --accent-bg-color: #29D694;
+  --accent-fg-color: #06140E;
+  --card-bg-color: #1E2322;
+}
+
+window, .channel-list-page, .channel-list, .message-list {
+  background-color: #000000;
+  color: #EDF8F4;
+}
+
+/* ── channel list: top row ───────────────────────────────────────────── */
+headerbar.channel-list-header {
+  background: #000000;
+  box-shadow: none;
+  min-height: 56px;
+  padding: 0 8px;
+}
+headerbar.channel-list-header > windowhandle > box {
+  padding: 8px 6px;
+}
+.team-title-label, .team-title-caret {
+  font-family: "Figtree", "Adwaita Sans", sans-serif;
+  font-weight: 700;
+  font-size: 17px;
+}
+button.team-title {
+  padding: 4px 8px;
+}
+menubutton.new-button > button {
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  border-radius: 9999px;
+  background: #29D694;
+  color: #06140E;
+  -gtk-icon-size: 22px;
+}
+
+/* ── chips ───────────────────────────────────────────────────────────── */
+.list-chips {
+  padding: 6px 14px 8px;
+}
+.list-chips > button.chip,
+.list-chips > togglebutton.chip,
+.list-chips button.chip {
+  padding: 6px 14px;
+  min-height: 0;
+  border-radius: 16px;
+  background: rgba(237, 248, 244, 0.12);
+  color: #EDF8F4;
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: none;
+}
+.list-chips button.chip:checked {
+  background: #29D694;
+  color: #06140E;
+}
+.chip-badge {
+  background: #29D694;
+  color: #06140E;
+  border-radius: 10px;
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* ── channel rows ────────────────────────────────────────────────────── */
+.channel-list > row > .channel-row-background {
+  margin: 0;
+  border-radius: 0;
+}
+.channel-row-content {
+  padding: 9px 14px;
+}
+.channel-list > row:selected > .channel-row-background {
+  background-color: rgba(237, 248, 244, 0.06);
+}
+.row-name {
+  font-size: 16px;
+  font-weight: 600;
+}
+.row-name.channel-row-unread {
+  font-weight: 800;
+}
+.row-time {
+  font-size: 13px;
+  opacity: 0.6;
+}
+.row-preview {
+  font-size: 14px;
+  opacity: 0.7;
+}
+.row-badge {
+  background: #29D694;
+  color: #06140E;
+  border-radius: 10px;
+  padding: 0 7px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.row-badge.urgent {
+  background: #E5534B;
+  color: #ffffff;
+}
+.channel-list .unread-dot {
+  background-color: #29D694;
+}
+
+/* Tiles: the sheet's colours, "#" in white. */
+.channel-tile {
+  color: #ffffff;
+  font-weight: 700;
+}
+.channel-tile.tile-large {
+  border-radius: 12px;
+  font-size: 20px;
+  -gtk-icon-size: 20px;
+}
+.channel-tile.tile-small {
+  border-radius: 9px;
+  font-size: 15px;
+  -gtk-icon-size: 15px;
+}
+.tile-0 { background: #29D694; }
+.tile-1 { background: #5B8DEF; }
+.tile-2 { background: #BB6BD9; }
+.tile-3 { background: #E5534B; }
+.tile-4 { background: #29A6D6; }
+.tile-5 { background: #F2994A; }
+.tile-private { background: #555555; }
+
+/* ── bottom: glass search and the menu ───────────────────────────────── */
+.list-bottom {
+  margin: 0 14px 22px 14px;
+}
+entry.glass-search, searchentry.glass-search {
+  min-height: 46px;
+  border-radius: 23px;
+  padding: 0 16px;
+  background: rgba(40, 46, 44, 0.85);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  outline: none;
+}
+menubutton.glass-round > button {
+  min-width: 46px;
+  min-height: 46px;
+  padding: 0;
+  border-radius: 9999px;
+  background: rgba(40, 46, 44, 0.85);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+/* Room under the last row for the search bar to float over. */
+.channel-list.list-under-bottom {
+  padding-bottom: 90px;
+}
+
+/* ── chat header ─────────────────────────────────────────────────────── */
+headerbar.chat-header {
+  background: rgba(20, 24, 22, 0.9);
+  box-shadow: none;
+}
+headerbar.chat-header > windowhandle > box {
+  padding: 6px 10px;
+}
+headerbar.chat-header button.back,
+headerbar.chat-header .back {
+  color: #29D694;
+  -gtk-icon-size: 22px;
+}
+.chat-title .heading {
+  font-size: 15px;
+  font-weight: 700;
+}
+.chat-title .channel-header-subtitle {
+  font-size: 12px;
+  opacity: 0.6;
+}
+button.header-round,
+menubutton.header-round > button {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: 9999px;
+  background: rgba(237, 248, 244, 0.12);
+}
+
+/* ── call bar ────────────────────────────────────────────────────────── */
+banner.call-banner > revealer > widget {
+  margin: 8px 12px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: rgba(41, 214, 148, 0.16);
+  color: #EDF8F4;
+  font-size: 14px;
+  min-height: 0;
+}
+banner.call-banner button {
+  background: #29D694;
+  color: #06140E;
+  font-weight: 700;
+  padding: 5px 14px;
+  border-radius: 14px;
+  min-height: 0;
+}
+
+/* ── messages ────────────────────────────────────────────────────────── */
+.message-list {
+  padding-left: 0;
+  padding-right: 0;
+}
+.day-separator {
+  font-size: 12.5px;
+  opacity: 0.55;
+  margin: 6px 0;
+}
+.message-list separator {
+  background: transparent;
+  min-height: 0;
+}
+.author-button,
+.author-button label {
+  font-size: 13.5px;
+  font-weight: 600;
+  padding: 0;
+  min-height: 0;
+}
+.message-timestamp {
+  font-size: 13px;
+  opacity: 0.6;
+}
+.bubble {
+  background: #1E2322;
+  border-radius: 18px;
+  padding: 9px 12px;
+  margin-top: 3px;
+}
+.bubble .message-body {
+  font-size: 15px;
+}
+.bubble.mine {
+  background: #29D694;
+  color: #06140E;
+}
+.bubble.mine .message-timestamp {
+  color: #06140E;
+}
+.bubble label link, .bubble .message-body link {
+  color: #7FDDB8;
+}
+.bubble.mine label link {
+  color: #06140E;
+}
+.own-message .read-receipt {
+  font-size: 11.5px;
+  opacity: 0.55;
+  margin-top: 3px;
+}
+.thread-link, .thread-link label {
+  color: #29D694;
+}
+
+/* ── composer ────────────────────────────────────────────────────────── */
+.chat-input-backdrop {
+  background-image: none;
+}
+.composer-row {
+  margin: 0 10px 20px 10px;
+  border-spacing: 8px;
+}
+.chat-container,
+.scrolled-up .chat-container {
+  min-height: 42px;
+  border-radius: 21px;
+  background-color: rgba(40, 46, 44, 0.9);
+  background-image: none;
+  box-shadow: none;
+  padding: 0 4px;
+}
+.composer-row > button.circular {
+  min-width: 42px;
+  min-height: 42px;
+  box-shadow: none;
+  margin-bottom: 0;
+}
+.composer-row > button.composer-options {
+  background-color: rgba(40, 46, 44, 0.9);
+  background-image: none;
+  -gtk-icon-size: 20px;
+}
+.composer-row > button.suggested-action {
+  background: #29D694;
+  color: #06140E;
+}
+.composer-placeholder {
+  opacity: 0.8;
+}
