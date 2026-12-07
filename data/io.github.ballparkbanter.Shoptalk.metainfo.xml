@@ -42,6 +42,11 @@
   </supports>
 
   <releases>
+    <release version="0.3.0" date="2026-12-07">
+      <description>
+        <p>The Homefront look: the channel list shows each conversation with its last message and time, with All, Unread, Favorites and Threads at the top and search at the bottom; conversations show messages in bubbles, yours on the right in green. Opening a channel for the first time is quicker.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-06">
       <description>
         <p>Now called Shoptalk. It signs in with the account from Matras or Matras Nura on its first start. Switching conversations is quicker and the phone settles sooner after each switch (the conversation no longer shows a fading scrollbar on a phone), and a tap on a channel always opens it, including the one you just left.</p>
