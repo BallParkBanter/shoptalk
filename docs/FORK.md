@@ -1,6 +1,6 @@
 # Shoptalk: our soft fork of Matras
 
-*Last validated: 2026-12-07 (0.3.0, Homefront look; renamed to Shoptalk; import tested in the Nura VM with a fake account on matras-testserver)*
+*Last validated: 2026-12-06 (0.3.0, Homefront look; renamed to Shoptalk; import tested in the Nura VM with a fake account on matras-testserver)*
 
 This repo is Bo's copy of [Matras](https://altlinux.space/toxblh/matras), the GTK 4 / Rust
 Mattermost client by Anton Palgunov (toxblh), made into a Nura phone app. It is a **soft fork**:
