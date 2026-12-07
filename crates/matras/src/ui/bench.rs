@@ -263,7 +263,13 @@ pub fn start(ui: Rc<Ui>) {
         let first_end = first.first().map(|f| f.end).unwrap_or(t0);
         report(
             "startup",
-            json!({ "first_data_frame_ms": (age_now - ms(Instant::now() - first_end)).round() }),
+            json!({
+                "first_data_frame_ms": (age_now - ms(Instant::now() - first_end)).round(),
+                // Main-thread CPU since the process started: work, as opposed
+                // to waiting for a reason to draw.
+                "cpu_ms": (cpu_ns() as f64 / 1e6).round(),
+                "waited_for_frame_ms": ms(first_end - t0).round(),
+            }),
         );
         // Let pictures, unread counts and the websocket land.
         sleep(3000).await;
