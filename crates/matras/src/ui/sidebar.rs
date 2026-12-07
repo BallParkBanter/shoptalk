@@ -38,6 +38,8 @@ pub struct ChannelSidebar {
     inbox_button: gtk::Button,
     inbox_badge: gtk::Label,
     list: gtk::ListBox,
+    /// The list's scroller (see `set_phone`).
+    scroller: gtk::ScrolledWindow,
     title: gtk::Label,
     switcher: Switcher,
     updating: Rc<RefCell<bool>>,
@@ -326,6 +328,7 @@ impl ChannelSidebar {
             search_entry: search_entry.clone(),
             categories: Rc::new(on_row_action),
             list,
+            scroller: scroller.clone(),
             title,
             switcher,
             updating,
@@ -352,8 +355,18 @@ impl ChannelSidebar {
     /// back from the empty start page opened it. On a phone (collapsed) the
     /// list takes no keyboard focus; taps select without it, and the desktop
     /// keeps arrow-key navigation.
+    ///
+    /// Also no overlay scrollbar on a phone: GTK fades it in over a second on
+    /// every change of the list's position, and coming back to the list page
+    /// changes it, so every "back" drew a second of full-rate frames (the
+    /// same reason as the conversations', see `chat::list_scrollbar_policy`).
     pub fn set_phone(&self, phone: bool) {
         self.list.set_can_focus(!phone);
+        self.scroller.set_vscrollbar_policy(if phone {
+            gtk::PolicyType::External
+        } else {
+            gtk::PolicyType::Automatic
+        });
     }
 
     pub fn set_inbox_button_visible(&self, visible: bool) {
