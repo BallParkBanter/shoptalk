@@ -42,6 +42,11 @@
   </supports>
 
   <releases>
+    <release version="0.3.2" date="2026-12-06">
+      <description>
+        <p>Opening a channel for the first time is quicker, also when it has unread messages.</p>
+      </description>
+    </release>
     <release version="0.3.1" date="2026-12-06">
       <description>
         <p>Link previews are a small card with a green edge, and the message field says "Message #channel".</p>
