@@ -163,3 +163,132 @@ D.append(dict(letter="J", short="Halves", name="Two halves", style="Abstract geo
         f'<path d="M286 120 A176 176 0 0 1 286 472 Z" fill="{DN}"/>'
         f'<path d="M286 120 A176 176 0 0 1 286 472" fill="none" stroke="{L}" stroke-width="8" opacity=".8"/>'
         f'<rect x="226" y="226" width="60" height="60" rx="10" fill="{M}" transform="rotate(45 256 256)"/>')))
+
+
+# ===================================================================================================
+# Round 2 (2026-12-07): Bo liked A, G and F and wants to see them as glass. Three glass treatments each:
+#   frosted  = smoky blue glass body with a blue glow behind it (the Homefront glass look)
+#   clear    = nearly clear glass body, the Marigold parts glowing inside it
+#   tile     = the solid original sitting on a frosted Denim glass tile
+# No live blur is possible inside an app icon; the "glass" is drawn (tint, highlight, rim, glow).
+GDEFS = ('<linearGradient id="hl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".34"/>'
+         '<stop offset=".55" stop-color="#fff" stop-opacity="0"/></linearGradient>'
+         '<filter id="glow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="26"/></filter>'
+         '<filter id="mg" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="12"/></filter>')
+
+
+def glassy(path_or_el, tint, opacity, rim_op, rim_w):
+    """A glass body: tinted fill, top highlight, white rim."""
+    return (f'<path d="{path_or_el}" fill="{tint}" fill-opacity="{opacity}"/><path d="{path_or_el}" fill="url(#hl)"/>'
+            f'<path d="{path_or_el}" fill="none" stroke="#fff" stroke-opacity="{rim_op}" stroke-width="{rim_w}" stroke-linejoin="round"/>')
+
+
+def tile(inner_svg):
+    body = inner_svg.split("</defs>", 1)[1].rsplit("</svg>", 1)[0]
+    defs = inner_svg.split("<defs>", 1)[1].split("</defs>", 1)[0]
+    return svg(
+        f'<rect x="32" y="32" width="448" height="448" rx="104" fill="{DN}" fill-opacity=".78"/>'
+        f'<rect x="32" y="32" width="448" height="448" rx="104" fill="url(#tg)"/>'
+        f'<g transform="translate(256 262) scale(.7) translate(-256 -256)">{body}</g>'
+        f'<rect x="32" y="32" width="448" height="448" rx="104" fill="url(#hl)"/>'
+        f'<rect x="35" y="35" width="442" height="442" rx="101" fill="none" stroke="#fff" stroke-opacity=".34" stroke-width="6"/>',
+        defs + GDEFS + f'<radialGradient id="tg" cx=".5" cy=".95" r=".8"><stop offset="0" stop-color="{B}" stop-opacity=".9"/>'
+        f'<stop offset="1" stop-color="{B}" stop-opacity="0"/></radialGradient>')
+
+
+A_BACK, A_FRONT = bubble(46, 70, 332, 270, 66, "bl"), bubble(176, 214, 466, 414, 66, "br")
+A_MASK = (f'<mask id="cut"><rect width="512" height="512" fill="#fff"/><path d="{A_FRONT}" fill="#000" stroke="#000" '
+          f'stroke-width="36" stroke-linejoin="round"/></mask>')
+
+
+def a_glass(mode):
+    if mode == "frosted":
+        return svg(f'<path d="{A_FRONT}" fill="{B}" opacity=".75" filter="url(#glow)"/>'
+                   f'<g mask="url(#cut)">{glassy(A_BACK, DN, .7, .4, 5)}'
+                   f'<path d="M98 140 H270 M98 190 H220" stroke="{L}" stroke-width="22" stroke-linecap="round"/></g>'
+                   + glassy(A_FRONT, B, .62, .55, 6) + dots(321, 314, 64, 24, M), GDEFS + A_MASK)
+    # clear
+    return svg(f'<g mask="url(#cut)">{glassy(A_BACK, "#fff", .1, .6, 7)}'
+               f'<path d="M98 140 H270 M98 190 H220" stroke="{L}" stroke-width="22" stroke-linecap="round"/></g>'
+               + glassy(A_FRONT, "#fff", .14, .7, 7)
+               + f'<g filter="url(#mg)">{dots(321, 314, 64, 30, M)}</g>' + dots(321, 314, 64, 24, M), GDEFS + A_MASK)
+
+
+G_BODY = "M196 120 H316 A56 56 0 0 1 372 176 V428 A56 56 0 0 1 316 484 H196 A56 56 0 0 1 140 428 V176 A56 56 0 0 1 196 120 Z"
+
+
+def g_glass(mode):
+    common = (f'<path d="M194 120 V34" stroke="{M}" stroke-width="26" stroke-linecap="round"/>'
+              f'<path d="M244 58 a40 40 0 0 1 40 40 M244 18 a80 80 0 0 1 80 80" fill="none" stroke="{L}" stroke-width="18" stroke-linecap="round"/>'
+              f'<rect x="112" y="196" width="28" height="80" rx="10" fill="{M}"/>')
+    inner = (f'<path d="M196 196 H316 M196 236 H316 M196 276 H316" stroke="{M}" stroke-width="16" stroke-linecap="round"/>'
+             f'<circle cx="256" cy="382" r="46" fill="none" stroke="{M}" stroke-width="18"/><circle cx="256" cy="382" r="12" fill="{L}"/>')
+    if mode == "frosted":
+        return svg(f'<path d="{G_BODY}" fill="{B}" opacity=".8" filter="url(#glow)"/>' + common
+                   + glassy(G_BODY, DN, .62, .5, 6) + f'<path d="{G_BODY}" fill="none" stroke="{M}" stroke-width="10" opacity=".9"/>' + inner, GDEFS)
+    return svg(common + glassy(G_BODY, "#fff", .12, .75, 8) + f'<g filter="url(#mg)">{inner}</g>' + inner, GDEFS)
+
+
+F_HEX = "M" + " L".join(f"{256+214*math.cos(math.radians(60*i)):.1f} {256+214*math.sin(math.radians(60*i)):.1f}" for i in range(6)) + " Z"
+F_BUB = bubble(160, 178, 352, 316, 58, "bl")
+
+
+def f_glass(mode):
+    if mode == "frosted":
+        return svg(f'<path d="{F_HEX}" fill="{B}" stroke="{B}" stroke-width="40" stroke-linejoin="round" opacity=".75" filter="url(#glow)"/>'
+                   f'<path d="{F_HEX}" fill="{B}" fill-opacity=".6" stroke="{B}" stroke-opacity=".6" stroke-width="40" stroke-linejoin="round"/>'
+                   f'<path d="{F_HEX}" fill="url(#hl)" stroke="none"/>'
+                   f'<path d="{F_HEX}" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="46" stroke-linejoin="round" mask="url(#rim)"/>'
+                   f'<circle cx="256" cy="256" r="160" fill="{DN}" fill-opacity=".55"/>'
+                   f'<circle cx="256" cy="256" r="160" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="5"/>'
+                   f'<path d="{F_BUB}" fill="{M}"/>' + dots(258, 247, 52, 17, DN),
+                   GDEFS + f'<mask id="rim"><path d="{F_HEX}" fill="none" stroke="#fff" stroke-width="46" stroke-linejoin="round"/>'
+                   f'<path d="{F_HEX}" fill="#000" stroke="#000" stroke-width="34" stroke-linejoin="round"/></mask>')
+    return svg(f'<path d="{F_HEX}" fill="#fff" fill-opacity=".12" stroke="#fff" stroke-opacity=".12" stroke-width="40" stroke-linejoin="round"/>'
+               f'<path d="{F_HEX}" fill="url(#hl)"/>'
+               f'<path d="{F_HEX}" fill="none" stroke="#fff" stroke-opacity=".7" stroke-width="8" stroke-linejoin="round" transform="translate(256 256) scale(1.09) translate(-256 -256)"/>'
+               f'<circle cx="256" cy="256" r="160" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="6"/>'
+               f'<path d="{F_BUB}" fill="{M}" filter="url(#mg)"/><path d="{F_BUB}" fill="{M}"/>' + dots(258, 247, 52, 17, DN), GDEFS)
+
+
+_orig = {x["letter"]: x for x in D}
+_T = [("frosted", "Frosted", "Smoky blue glass with a blue glow behind it, like the Homefront glass panels."),
+      ("clear", "Clear", "Nearly clear glass, so your wallpaper shows through; the Marigold parts glow inside. On a light wallpaper it fades a lot: see the light row."),
+      ("tile", "On a glass tile", "The solid icon sitting on a frosted Denim glass tile.")]
+_GEN = {"A": a_glass, "G": g_glass, "F": f_glass}
+_N = {"A": "bubbles", "G": "radio", "F": "hex nut"}
+R2_GROUPS, n = [], 1
+for base in ("A", "G", "F"):
+    items = []
+    for mode, mname, why in _T:
+        art = tile(_orig[base]["svg"]) if mode == "tile" else _GEN[base](mode)
+        items.append(dict(letter=f"S{n}", short=f"{_N[base].split()[0].capitalize()} {mname.split()[0].lower() if mode != 'tile' else 'tile'}",
+                          name=f"{_orig[base]['name']}, {mname.lower()}", style=f"{base} as glass: {mname.lower()}",
+                          idea=why, svg=art))
+        n += 1
+    R2_GROUPS.append(dict(title=f"{base}. {_orig[base]['name']}",
+                          note=f"Left: {base} as it was in round 1 (solid). Then three glass versions.",
+                          original=(_orig[base]["svg"], f"{base} solid"), items=items))
+
+R2 = dict(
+    words=("I kind of like A and G. F is also interesting though... but then I'd like them glass as well I think... "
+           "on any option... would be interesting to see options for them."),
+    intro=("Your three favorites, A (two bubbles), G (job-site radio) and F (hex nut), each drawn three ways in glass: "
+           "frosted with a blue glow, clear with the Marigold glowing inside, and the solid icon on a glass tile. "
+           "That is nine, labeled S1 to S9, each shown next to its solid round 1 version."),
+    example='"S2" or "S4 but with the S1 glow"',
+    pick="S1",
+    pick_why=("Frosted bubbles keep the A shape you liked, the blue glow ties it to the Homefront glass, and it is "
+              "the one that still reads as chat at 32 px on both wallpapers."),
+    groups=R2_GROUPS, originals_on_grid=True, sheet_cols=4,
+    r1_summary="Round 1 (you liked A, G and F): ten directions",
+)
+
+import os as _os
+NEIGHBORS = [("huddle", "Huddle", None),
+             ("coda", "Coda", _os.path.expanduser("~/projects/.icon-wt/coda/mockups/2026-12-07-icons/icons/C1-vinyl-record.svg")),
+             ("backroom", "Backroom", None), ("homebase", "Homebase", None), ("family", "Family", None),
+             ("encore", "Encore", _os.path.expanduser("~/projects/.icon-wt/encore/mockups/2026-12-07-icons/icons/E1-teal-and-orange.svg")),
+             ("reel", "Reel", None), ("notebook", "Notebook", None), ("shoebox", "Shoebox", None),
+             ("waypoint", "Waypoint", None), ("vault", "Vault", None), ("reprise", "Reprise", None), ("homefront", "Settings", None)]
+NEIGHBORS_NOTE = "Coda and Encore are shown with the current picks from their own icon pages (C1 and E1)."
