@@ -2289,13 +2289,14 @@ impl ChatView {
             .iter()
             .position(|item| matches!(item, FeedItem::Unread))
             .is_none_or(|at| at + TRIM_KEEP >= items.len());
-        // Empty, not "a different channel": a channel seen for the first
-        // time is filled when its posts arrive, after the list was built empty.
-        if self.feed().messages.n_items() == 0
-            && unread_kept
-            && !has_anchor
-            && items.len() > TRIM_FROM
-        {
+        // No posts yet, not "a different channel": a channel seen for the
+        // first time is filled when its posts arrive, after the list was
+        // built holding only its "loading" or "no messages" line.
+        let feed = self.feed();
+        let no_posts = (0..feed.messages.n_items())
+            .filter_map(|position| model_item(&feed.messages, position))
+            .all(|item| item.post_id().is_none());
+        if no_posts && unread_kept && !has_anchor && items.len() > TRIM_FROM {
             let first = items[items.len() - TRIM_KEEP].fingerprint();
             self.feed().trim.set(Some(first));
         }
