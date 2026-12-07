@@ -1,6 +1,6 @@
 # Shoptalk: our soft fork of Matras
 
-*Last validated: 2026-12-06 (0.3.0, Homefront look; renamed to Shoptalk; import tested in the Nura VM with a fake account on matras-testserver)*
+*Last validated: 2026-12-07 (0.3.5 icon; 0.3.0, Homefront look; renamed to Shoptalk; import tested in the Nura VM with a fake account on matras-testserver)*
 
 This repo is Bo's copy of [Matras](https://altlinux.space/toxblh/matras), the GTK 4 / Rust
 Mattermost client by Anton Palgunov (toxblh), made into a Nura phone app. It is a **soft fork**:
@@ -124,7 +124,7 @@ Run `git diff upstream/master main --stat` for the exact list. On 2026-12-06:
 | `crates/matras/src/background.rs` | Autostart entry uses our command and name. |
 | `crates/matras/src/ui/mod.rs`, `ui/sidebar.rs` | Window title, "About ..." menu item, settings version line. Plus the topics above. |
 | `crates/matras/src/ui/chat.rs`, `ui/composer.rs`, `ui/call_dock.rs`, `demo.rs`, `store.rs` ... | The topic branches. |
-| `data/<APP_ID>.desktop`, `.metainfo.xml`, icons (new) | Our launcher entry, release notes, icon names. The icon is still Matras's own artwork. |
+| `data/<APP_ID>.desktop`, `.metainfo.xml`, icons (new) | Our launcher entry, release notes, our own icon: Bo's pick S4, the job-site radio in frosted glass (shoptalk #7), drawn by `scripts/icon/make-icon.py` to fill the canvas (3% margin, centred); a one-colour radio as the symbolic icon. The build exports PNGs at 32 to 512 px. Matras's icon stays only under its own id (upstream's files and the built-in resource). |
 | `<APP_ID>.yml` (new, top level) | Our Flatpak manifest. Same permissions as upstream plus a read-only view of `~/.var/app/ru.toxblh.Matras` for the import. |
 | `scripts/` (new) | `test.sh`, `build-x86.sh`, `build-aarch64.sh`, `set-name.sh`, `env.sh`. |
 | `docs/FORK.md`, `docs/nura/` (new) | This file and kept-for-reference material. |
@@ -149,7 +149,7 @@ Everything that names the app comes from `branding.env`:
 | `APP_BIN` | shoptalk | command inside the Flatpak, `Exec=` lines, autostart |
 | `APP_SLUG` | shoptalk | repo names, bundle file names, `~/build/<slug>` |
 | `APP_REPO_URL` | https://gitea.apps.bray.house/bobray/shoptalk | About website and issue link |
-| `NURA_VERSION` | 0.3.4 | our version |
+| `NURA_VERSION` | 0.3.5 | our version |
 | `IMPORT_FROM` | io.github.ballparkbanter.MatrasNura,ru.toxblh.Matras | app ids to copy the account and settings from on the first start |
 
 To rename, in a clean checkout:
