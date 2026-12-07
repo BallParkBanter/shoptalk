@@ -42,6 +42,11 @@
   </supports>
 
   <releases>
+    <release version="0.3.4" date="2026-12-06">
+      <description>
+        <p>Tables in messages fit the screen (a wide one shows each row as a small card), and nothing shows through around the message field.</p>
+      </description>
+    </release>
     <release version="0.3.3" date="2026-12-06">
       <description>
         <p>Code in messages is readable again inside the new message bubbles.</p>
