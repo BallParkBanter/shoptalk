@@ -118,15 +118,21 @@ def run(label, layout):
     time.sleep(12)
     step("start-end")
 
-    # The channel list is on screen after start on a phone; open Development
-    # once (fetches), then go back and forth: the later opens are cached.
+    # Get to the channel list whichever page the app opened on: back from a
+    # conversation (or the empty page), then Escape in case the list was
+    # already there and the tap opened the servers menu instead.
+    touch(f"tap {L['back'][0]} {L['back'][1]} 80")
+    time.sleep(1.5)
+    vm(f"{ENV}; wtype -k Escape")
+    time.sleep(1)
     # Open both channels once (fetch), then switch between them: every later
     # open is a cached channel that is not the one on screen.
     x, y = L["dev_row"]
     rows = [L["gen_row"], L["dev_row"]]
-    for rx, ry in rows:
-        touch(f"tap {L['back'][0]} {L['back'][1]} 80")
-        time.sleep(2)
+    for n, (rx, ry) in enumerate(rows):
+        if n:  # "back" only from inside a conversation
+            touch(f"tap {L['back'][0]} {L['back'][1]} 80")
+            time.sleep(2)
         touch(f"tap {rx} {ry} 80")
         time.sleep(3)
     for i in range(6):
