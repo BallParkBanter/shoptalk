@@ -6,9 +6,10 @@
 //! One line per event on stderr, all times on the monotonic clock in
 //! microseconds (GDK's event times are the same clock in milliseconds):
 //!
-//! * `FL frame <start_us> <end_us> <work_us> <app_us> <draw_us>`: a frame
-//!   from its start to the end of painting: all of it, the app's part (up to
-//!   the end of layout) and the drawing (snapshot and render).
+//! * `FL frame <start_us> <end_us> <work_us> <app_us> <draw_us> <rows> <rows_us>`:
+//!   a frame from its start to the end of painting: all of it, the app's part
+//!   (up to the end of layout), the drawing (snapshot and render), and the
+//!   message rows built for it with the time they took.
 //! * `FL input <kind> <time_us> <x> <y>`: touch-begin, touch-end, press, key.
 //! * `FL mark <time_us> <name>`: the app did something a person waits for.
 //! * `FL scroll <time_us> <name> <value>`: a list moved.
@@ -29,6 +30,21 @@ pub fn enabled() -> bool {
 
 fn now_us() -> i64 {
     glib::monotonic_time()
+}
+
+thread_local! {
+    /// Message rows built since the last frame ended, and the time spent.
+    static ROWS: Cell<(u32, i64)> = const { Cell::new((0, 0)) };
+}
+
+/// A message row was built (counted into the next frame's line).
+pub fn row_built(us: i64) {
+    if enabled() {
+        ROWS.with(|r| {
+            let (n, t) = r.get();
+            r.set((n + 1, t + us));
+        });
+    }
 }
 
 /// Something the app did that a person is waiting to see.
@@ -170,8 +186,9 @@ pub fn attach(window: &impl IsA<gtk::Window>) {
             let began = start.replace(0);
             let began = if began == 0 { end } else { began };
             let laid = laid.replace(0).clamp(began, end);
+            let (rows, rows_us) = ROWS.with(|r| r.replace((0, 0)));
             eprintln!(
-                "FL frame {began} {end} {} {} {}",
+                "FL frame {began} {end} {} {} {} {rows} {rows_us}",
                 end - began,
                 laid - began,
                 end - laid
