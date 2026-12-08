@@ -705,6 +705,12 @@ pub fn build(
                     if over_button.get() || menu_opened.get() || !allow_thread {
                         return;
                     }
+                    // A touch is cancelled when the list takes it to scroll:
+                    // that is a swipe, never a tap (shoptalk #16). Only a
+                    // pointer (which has no sequence) can be a click here.
+                    if sequence.is_some() {
+                        return;
+                    }
                     if let Some(released_at) = gesture.point(sequence) {
                         if is_click(press_at.get(), released_at) {
                             (actions.open_thread)(root.clone());
