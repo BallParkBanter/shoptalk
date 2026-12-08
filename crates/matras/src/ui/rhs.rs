@@ -219,6 +219,7 @@ impl RightPanel {
             .child(&thread_list)
             .build();
 
+        super::framelog::watch_scroll("thread", &thread_scroller);
         let pinned_to_bottom = Rc::new(RefCell::new(true));
         {
             let pinned = pinned_to_bottom.clone();
@@ -910,6 +911,13 @@ impl RightPanel {
     }
 
     /// Switches the inbox to its threads tab — used when a badge is clicked.
+    /// Shows one of the inbox tabs by name: "mentions", "threads", "saved".
+    pub fn show_tab(&self, name: &str) {
+        if self.inbox_stack.child_by_name(name).is_some() {
+            self.inbox_stack.set_visible_child_name(name);
+        }
+    }
+
     pub fn show_threads_tab(&self) {
         self.inbox_stack.set_visible_child_name("threads");
     }

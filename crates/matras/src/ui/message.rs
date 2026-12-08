@@ -96,12 +96,163 @@ fn message_button_at(gesture: &gtk::GestureClick, x: f64, y: f64) -> bool {
         if current.is::<gtk::Button>() {
             return true;
         }
+        // A link is a button too: a tap on it follows the link, not the
+        // thread (shoptalk #16).
+        if let Some(label) = current.downcast_ref::<gtk::Label>() {
+            if let Some(p) =
+                row.compute_point(label, &gtk::graphene::Point::new(x as f32, y as f32))
+            {
+                if link_at(label, f64::from(p.x()), f64::from(p.y())).is_some() {
+                    return true;
+                }
+            }
+        }
         if current == row {
             break;
         }
         widget = current.parent();
     }
     false
+}
+
+/// The links in a label's markup as byte ranges of the text the label shows,
+/// with that text (shoptalk #16).
+fn link_ranges(markup: &str) -> (String, Vec<(std::ops::Range<usize>, String)>) {
+    let mut text = String::new();
+    let mut links = Vec::new();
+    let mut open: Vec<(usize, String)> = Vec::new();
+    let unescape = |entity: &str| -> Option<char> {
+        match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            e if e.starts_with("#x") => u32::from_str_radix(&e[2..], 16)
+                .ok()
+                .and_then(char::from_u32),
+            e if e.starts_with('#') => e[1..].parse().ok().and_then(char::from_u32),
+            _ => None,
+        }
+    };
+    let mut rest = markup;
+    while let Some(c) = rest.chars().next() {
+        match c {
+            '<' => {
+                let Some(end) = rest.find('>') else { break };
+                let tag = &rest[1..end];
+                if let Some(attrs) = tag.strip_prefix("a ") {
+                    let href = attrs
+                        .split_once("href=\"")
+                        .and_then(|(_, r)| r.split_once('"'))
+                        .map(|(h, _)| h.replace("&amp;", "&"))
+                        .unwrap_or_default();
+                    open.push((text.len(), href));
+                } else if tag == "/a" {
+                    if let Some((start, href)) = open.pop() {
+                        links.push((start..text.len(), href));
+                    }
+                }
+                rest = &rest[end + 1..];
+            }
+            '&' => {
+                let end = rest.find(';').unwrap_or(0);
+                match (end > 0).then(|| unescape(&rest[1..end])).flatten() {
+                    Some(ch) => {
+                        text.push(ch);
+                        rest = &rest[end + 1..];
+                    }
+                    None => {
+                        text.push('&');
+                        rest = &rest[1..];
+                    }
+                }
+            }
+            _ => {
+                text.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    (text, links)
+}
+
+type TouchLinks = (String, Vec<(std::ops::Range<usize>, String)>);
+
+/// On a touchscreen, a drag that starts on a link has to scroll the
+/// conversation. GTK's own link handling takes the touch the moment it lands
+/// on a link, so the list did not move and the link opened when the finger
+/// lifted (a profile card, or the browser). That handling is switched off
+/// here and a tap is matched to its link through the text layout instead
+/// (shoptalk #16; GtkLabel behaves the same upstream).
+fn touch_links(label: &gtk::Label, markup: &str, actions: &MessageActions) {
+    if !super::has_touchscreen() {
+        return;
+    }
+    let found = link_ranges(markup);
+    if found.1.is_empty() {
+        return;
+    }
+    let controllers = label.observe_controllers();
+    for i in 0..controllers.n_items() {
+        if let Some(c) = controllers.item(i).and_downcast::<gtk::EventController>() {
+            if c.is::<gtk::GestureClick>()
+                || c.is::<gtk::GestureDrag>()
+                || c.is::<gtk::DragSource>()
+                || c.is::<gtk::GestureLongPress>()
+            {
+                c.set_propagation_phase(gtk::PropagationPhase::None);
+            }
+        }
+    }
+    unsafe { label.set_data::<TouchLinks>("touch-links", found) };
+    let click = gtk::GestureClick::new();
+    click.connect_released({
+        let actions = actions.clone();
+        move |gesture, presses, x, y| {
+            if presses != 1 {
+                return;
+            }
+            let Some(label) = gesture.widget().and_downcast::<gtk::Label>() else {
+                return;
+            };
+            if let Some(url) = link_at(&label, x, y) {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                if follow_link(&label, &url, &actions) == glib::Propagation::Proceed {
+                    gtk::UriLauncher::new(&url).launch(
+                        label.root().and_downcast_ref::<gtk::Window>(),
+                        gtk::gio::Cancellable::NONE,
+                        |_| {},
+                    );
+                }
+            }
+        }
+    });
+    label.add_controller(click);
+}
+
+/// The link under a point of a label set up by [`touch_links`].
+fn link_at(label: &gtk::Label, x: f64, y: f64) -> Option<String> {
+    let data = unsafe { label.data::<TouchLinks>("touch-links") }?;
+    let (text, links) = unsafe { data.as_ref() };
+    let layout = label.layout();
+    if layout.text().as_str() != text {
+        return None;
+    }
+    let (ox, oy) = label.layout_offsets();
+    let scale = f64::from(gtk::pango::SCALE);
+    let (inside, index, _) = layout.xy_to_index(
+        ((x - f64::from(ox)) * scale) as i32,
+        ((y - f64::from(oy)) * scale) as i32,
+    );
+    if !inside {
+        return None;
+    }
+    let index = index.max(0) as usize;
+    links
+        .iter()
+        .find(|(range, _)| range.contains(&index))
+        .map(|(_, url)| url.clone())
 }
 
 /// What a message row can ask the application to do.
@@ -552,6 +703,12 @@ pub fn build(
                 let menu_opened = menu_opened.clone();
                 move |gesture, sequence| {
                     if over_button.get() || menu_opened.get() || !allow_thread {
+                        return;
+                    }
+                    // A touch is cancelled when the list takes it to scroll:
+                    // that is a swipe, never a tap (shoptalk #16). Only a
+                    // pointer (which has no sequence) can be a click here.
+                    if sequence.is_some() {
                         return;
                     }
                     if let Some(released_at) = gesture.point(sequence) {
@@ -1301,6 +1458,24 @@ fn inline_image(post: &Post, url: &str, avatars: &Avatars) -> gtk::Widget {
 }
 
 #[cfg(test)]
+mod touch_link_tests {
+    use super::link_ranges;
+
+    #[test]
+    fn link_ranges_map_markup_links_to_shown_text() {
+        let (text, links) = link_ranges(
+            "Hi <a href=\"mm-mention:anton\">@Anton</a> &amp; <b>see</b> <a href=\"https://x.org/?a=1&amp;b=2\">x.org</a>",
+        );
+        assert_eq!(text, "Hi @Anton & see x.org");
+        assert_eq!(links.len(), 2);
+        assert_eq!(&text[links[0].0.clone()], "@Anton");
+        assert_eq!(links[0].1, "mm-mention:anton");
+        assert_eq!(&text[links[1].0.clone()], "x.org");
+        assert_eq!(links[1].1, "https://x.org/?a=1&b=2");
+    }
+}
+
+#[cfg(test)]
 mod inline_image_tests {
     use super::*;
 
@@ -1928,6 +2103,7 @@ fn render_block(
                 let actions = actions.clone();
                 move |label, url| follow_link(label, url, &actions)
             });
+            touch_links(&label, &markup, actions);
             label.upcast()
         }
         crate::markdown::Block::Table { header, rows } => table(&header, &rows, actions),
@@ -2089,6 +2265,11 @@ fn table(header: &[String], rows: &[Vec<String>], actions: &MessageActions) -> g
                 let actions = actions.clone();
                 move |label, url| follow_link(label, url, &actions)
             });
+            touch_links(
+                &cell,
+                row.get(c).map(String::as_str).unwrap_or_default(),
+                actions,
+            );
             grid.attach(&cell, c as i32, r as i32, 1, 1);
         }
     }
@@ -2134,16 +2315,18 @@ fn table_records(header: &[String], rows: &[Vec<String>], actions: &MessageActio
                 .can_focus(false)
                 .build();
             let name = header.get(c).map(String::as_str).unwrap_or_default();
-            line.set_markup(&if name.is_empty() {
+            let record_markup = if name.is_empty() {
                 cell.clone()
             } else {
                 format!("<b>{name}</b>  {cell}")
-            });
+            };
+            line.set_markup(&record_markup);
             line.add_css_class("md-record-line");
             line.connect_activate_link({
                 let actions = actions.clone();
                 move |label, url| follow_link(label, url, &actions)
             });
+            touch_links(&line, &record_markup, actions);
             record.append(&line);
         }
         records.append(&record);

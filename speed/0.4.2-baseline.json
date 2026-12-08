@@ -1,0 +1,229 @@
+{
+ "label": "0.4.2-baseline",
+ "layout": "v04",
+ "host_load": [
+  2.9189453125,
+  2.21875,
+  2.697265625
+ ],
+ "text": "speed gate 102347 the quick brown fox jumps over the lazy dog 0123456789 and again quick fox",
+ "got": "speed gate 102347 the quick brown fox jumps over the lazy dog 0123456789 and again quick fox",
+ "result": {
+  "start_ms": 487.759,
+  "start_app_ms": 425.158,
+  "open_ms": [
+   13.321,
+   32.367,
+   12.061,
+   14.525,
+   14.809,
+   13.639
+  ],
+  "back_ms": [
+   12.135,
+   14.06,
+   26.015,
+   10.467,
+   10.088,
+   21.192
+  ],
+  "swipes": [
+   {
+    "step": "swipe-0-230-300",
+    "moved": true,
+    "room": true,
+    "frames": 171,
+    "worst_work_ms": 39.418,
+    "over_16_7": 1,
+    "worst_app_ms": 35.782,
+    "app_over_16_7": 1,
+    "worst_gap_ms": 52.805
+   },
+   {
+    "step": "swipe-1-150-320",
+    "moved": true,
+    "room": true,
+    "frames": 182,
+    "worst_work_ms": 9.919,
+    "over_16_7": 0,
+    "worst_app_ms": 2.429,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 22.19
+   },
+   {
+    "step": "swipe-2-300-260",
+    "moved": true,
+    "room": true,
+    "frames": 177,
+    "worst_work_ms": 43.801,
+    "over_16_7": 1,
+    "worst_app_ms": 2.883,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 111.399
+   },
+   {
+    "step": "swipe-3-230-450",
+    "moved": true,
+    "room": true,
+    "frames": 183,
+    "worst_work_ms": 14.205,
+    "over_16_7": 0,
+    "worst_app_ms": 2.276,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 22.776
+   },
+   {
+    "step": "swipe-4-120-400",
+    "moved": true,
+    "room": true,
+    "frames": 187,
+    "worst_work_ms": 10.781,
+    "over_16_7": 0,
+    "worst_app_ms": 1.922,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 20.647
+   },
+   {
+    "step": "swipe-5-330-600",
+    "moved": true,
+    "room": true,
+    "frames": 185,
+    "worst_work_ms": 8.057,
+    "over_16_7": 0,
+    "worst_app_ms": 1.938,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 20.622
+   },
+   {
+    "step": "swipe-6-230-700",
+    "moved": true,
+    "room": true,
+    "frames": 182,
+    "worst_work_ms": 14.809,
+    "over_16_7": 0,
+    "worst_app_ms": 1.799,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 24.111
+   },
+   {
+    "step": "swipe-7-150-280",
+    "moved": true,
+    "room": true,
+    "frames": 172,
+    "worst_work_ms": 17.864,
+    "over_16_7": 1,
+    "worst_app_ms": 1.994,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 26.626
+   },
+   {
+    "step": "swipe-8-300-350",
+    "moved": true,
+    "room": true,
+    "frames": 178,
+    "worst_work_ms": 9.365,
+    "over_16_7": 0,
+    "worst_app_ms": 1.977,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 160.44
+   },
+   {
+    "step": "swipe-9-230-520",
+    "moved": true,
+    "room": true,
+    "frames": 186,
+    "worst_work_ms": 10.239,
+    "over_16_7": 0,
+    "worst_app_ms": 2.233,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 19.928
+   },
+   {
+    "step": "swipe-10-200-250",
+    "moved": true,
+    "room": true,
+    "frames": 186,
+    "worst_work_ms": 6.899,
+    "over_16_7": 0,
+    "worst_app_ms": 1.851,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 21.752
+   },
+   {
+    "step": "swipe-11-260-640",
+    "moved": true,
+    "room": true,
+    "frames": 185,
+    "worst_work_ms": 6.226,
+    "over_16_7": 0,
+    "worst_app_ms": 2.024,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 19.726
+   }
+  ],
+  "folds": [],
+  "typing": {
+   "typed": 92,
+   "keys_seen": 0,
+   "server_got_same": true,
+   "worst_work_ms": 23.471,
+   "over_16_7": 1
+  }
+ },
+ "table": [
+  [
+   "Start to channel list (warm)",
+   "< 1000 ms",
+   "488 ms (app: 425)",
+   "PASS"
+  ],
+  [
+   "Open a cached channel (6 taps)",
+   "< 150 ms",
+   "median 14, worst 32 ms",
+   "PASS"
+  ],
+  [
+   "Tap to response: back to list (6 taps)",
+   "< 100 ms",
+   "median 13, worst 26 ms",
+   "PASS"
+  ],
+  [
+   "Swipes that scrolled (where the list could move)",
+   "all",
+   "12 of 12",
+   "PASS"
+  ],
+  [
+   "Scrolling frames, whole frame (VM draws in software)",
+   "none > 16.7 ms",
+   "worst 43.8 ms, 3 of 2174 over",
+   "FAIL"
+  ],
+  [
+   "Scrolling frames, app part (before drawing)",
+   "none > 16.7 ms",
+   "worst 35.8 ms, 1 of 2174 over",
+   "FAIL"
+  ],
+  [
+   "Fold / unfold a category",
+   "none > 16.7 ms",
+   "no categories in this list",
+   "n/a"
+  ],
+  [
+   "Typing 100 characters: none dropped",
+   "server got all",
+   "all, 0 keys seen",
+   "PASS"
+  ],
+  [
+   "Typing frames (work per frame)",
+   "none > 16.7 ms",
+   "worst 23.5 ms, 1 over",
+   "FAIL"
+  ]
+ ]
+}

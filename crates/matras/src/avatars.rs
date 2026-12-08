@@ -135,6 +135,14 @@ const MAX_HEADS: usize = 4;
 /// conversation full of screenshots turns into gigabytes.
 const MAX_DECODED: i32 = 1000;
 
+/// What a fetch hands back to the main thread: kept bytes (video heads), a
+/// picture already decoded off the main thread, or the error.
+enum Fetched<E> {
+    Raw(Vec<u8>),
+    Decoded(Result<gdk::Texture, glib::Error>),
+    Failed(E),
+}
+
 /// Decodes to the size it will be drawn at rather than the size it arrived
 /// in. `Pixbuf` scales during decode, so the full-size image is never held.
 /// Faces and emoji are already small; only the file images are worth scaling.
@@ -378,6 +386,7 @@ impl Avatars {
         let resources = self.resources.clone();
         let fetch_id = user_id.to_string();
         let done_id = user_id.to_string();
+        let decode_id = user_id.to_string();
         let this = self.clone();
 
         runtime::spawn(
@@ -400,7 +409,7 @@ impl Avatars {
                 } else {
                     fetch_id.clone()
                 };
-                resources
+                let result = resources
                     .get_or_fetch(cache_key, ttl, || async move {
                         if let Some(file_id) = fetch_id.strip_prefix(FILE_PREFIX) {
                             return client.file_thumbnail_bytes(file_id).await;
@@ -443,7 +452,23 @@ impl Avatars {
                         }
                         client.user_image_bytes(&fetch_id).await
                     })
-                    .await
+                    .await;
+                // Decoded here, on a worker thread, so a page of faces and
+                // pictures arriving together never stalls a frame (shoptalk #16).
+                match result {
+                    Ok(bytes) if decode_id.starts_with(VIDEO_HEAD_PREFIX) => Fetched::Raw(bytes),
+                    Ok(bytes) => Fetched::Decoded(
+                        tokio::task::spawn_blocking(move || decode(&decode_id, bytes))
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err(glib::Error::new(
+                                    glib::FileError::Failed,
+                                    "image decode did not finish",
+                                ))
+                            }),
+                    ),
+                    Err(e) => Fetched::Failed(e),
+                }
             },
             move |result| {
                 let mut loaded = false;
@@ -456,13 +481,13 @@ impl Avatars {
                         // Raw bytes to keep, not an image to decode — the
                         // caller inspects and plays these, this cache just
                         // spares it a second fetch on the next redraw.
-                        Ok(bytes) if done_id.starts_with(VIDEO_HEAD_PREFIX) => {
+                        Fetched::Raw(bytes) => {
                             inner.heads.insert(done_id.clone(), Rc::new(bytes));
                             inner.trim();
                             loaded = true;
                         }
-                        Ok(bytes) => {
-                            match decode(&done_id, bytes) {
+                        Fetched::Decoded(decoded) => {
+                            match decoded {
                                 Ok(texture) => {
                                     inner.held += texture_bytes(&texture);
                                     inner.order.push(done_id.clone());
@@ -502,7 +527,7 @@ impl Avatars {
                         // A shortcode that is neither Unicode nor uploaded to
                         // this server is an ordinary thing for someone to
                         // type, not a failure worth the word "failed".
-                        Err(e) if done_id.starts_with(EMOJI_PREFIX) => {
+                        Fetched::Failed(e) if done_id.starts_with(EMOJI_PREFIX) => {
                             tracing::debug!(
                                 emoji = done_id.trim_start_matches(EMOJI_PREFIX),
                                 "no such custom emoji on this server"
@@ -510,7 +535,7 @@ impl Avatars {
                             let _ = e;
                             inner.failed.insert(done_id.clone());
                         }
-                        Err(e) => {
+                        Fetched::Failed(e) => {
                             tracing::debug!(id = %done_id, error = %e, "avatar fetch failed");
                             inner.failed.insert(done_id.clone());
                         }

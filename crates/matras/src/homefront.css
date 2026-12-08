@@ -467,3 +467,44 @@ button.mm-send.empty {
   padding: 2px 4px;
   min-height: 0;
 }
+
+/* ── shoptalk #14: the channel list in the Mattermost app's layout ─────── */
+.cl-page { background: #000000; }
+.cl-headerbar { padding: 10px 12px 2px 10px; }
+.cl-servers { color: rgba(227, 228, 232, 0.64); -gtk-icon-size: 24px; min-width: 40px; min-height: 40px; padding: 0; }
+.cl-team-button { padding: 0 4px; min-height: 0; }
+.cl-team { font-family: Figtree, "Adwaita Sans", sans-serif; font-weight: 700; font-size: 28px; color: #E3E4E8; }
+.cl-server { font-size: 12.5px; font-weight: 700; letter-spacing: 0.06em; color: rgba(227, 228, 232, 0.64); }
+.cl-add { min-width: 40px; min-height: 40px; }
+.cl-add > button { min-width: 40px; min-height: 40px; padding: 0; border-radius: 20px;
+  background: rgba(41, 44, 51, 0.85); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14); color: #E3E4E8; -gtk-icon-size: 22px; }
+.cl-subheader { padding: 8px 14px 6px 14px; }
+.cl-filter { min-width: 42px; min-height: 42px; padding: 0; border-radius: 10px;
+  background: rgba(41, 44, 51, 0.85); color: rgba(227, 228, 232, 0.72); -gtk-icon-size: 22px; box-shadow: none; }
+.cl-filter:checked { background: #1C58D9; color: #FFFFFF; }
+.cl-find { min-height: 42px; border-radius: 10px; padding: 0 12px; background: rgba(41, 44, 51, 0.85);
+  color: rgba(227, 228, 232, 0.56); font-size: 16px; font-weight: 400; box-shadow: none; }
+.cl-find image { -gtk-icon-size: 20px; }
+listview.cl-list, listview.cl-list > row { background: transparent; }
+listview.cl-list > row { padding: 0; margin: 0; border-radius: 0; min-height: 0; }
+listview.cl-list > row:hover, listview.cl-list > row:selected { background: transparent; }
+listview.cl-under-tabs { padding-bottom: 96px; }
+.cl-row { padding: 9px 18px 9px 18px; min-height: 22px; font-size: 16.5px; color: rgba(227, 228, 232, 0.72); }
+.cl-row .cl-icon { color: rgba(227, 228, 232, 0.64); }
+.cl-row.cl-bold, .cl-row.cl-bold .cl-name { color: #E3E4E8; font-weight: 700; }
+.cl-row.cl-bold .cl-icon { color: #E3E4E8; }
+.cl-row.cl-muted { opacity: 0.45; }
+.cl-row.cl-selected { background: rgba(28, 88, 217, 0.16); border-radius: 10px; margin: 0 8px; padding-left: 10px; padding-right: 10px; color: #E3E4E8; }
+.cl-row.cl-active { color: #E3E4E8; font-weight: 700; }
+.cl-row.cl-header, .cl-row.cl-group { padding-top: 16px; padding-bottom: 4px; font-size: 12.5px; font-weight: 700;
+  letter-spacing: 0.06em; color: rgba(227, 228, 232, 0.64); }
+.cl-row.cl-header { border-spacing: 6px; }
+.cl-row .cl-chevron { color: rgba(227, 228, 232, 0.64); }
+.cl-row .cl-count { font-size: 14px; color: rgba(227, 228, 232, 0.64); }
+.cl-row .cl-call { color: #3DB887; }
+.cl-badge { background: #4A7CE8; color: #FFFFFF; border-radius: 10px; padding: 0 7px; font-size: 12px; font-weight: 700; min-height: 18px; }
+.cl-badge.urgent { background: #D24B4E; }
+.cl-tabs { margin: 0 14px 18px 14px; min-height: 56px; border-radius: 28px; background: rgba(41, 44, 51, 0.85);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 20px rgba(0, 0, 0, 0.5); }
+.cl-tabs .cl-tab, .cl-tabs .cl-tab > button { color: rgba(227, 228, 232, 0.64); -gtk-icon-size: 26px; min-height: 56px; background: none; box-shadow: none; padding: 0; }
+.cl-tabs .cl-tab.cl-tab-on { color: #5D89EA; }

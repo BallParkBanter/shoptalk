@@ -47,6 +47,19 @@
     <file>scalable/actions/mm-plus-symbolic.svg</file>
     <file>scalable/actions/mm-send-symbolic.svg</file>
     <file>scalable/actions/mm-slash-box-symbolic.svg</file>
+    <file>scalable/actions/mm-globe-symbolic.svg</file>
+    <file>scalable/actions/mm-lock-symbolic.svg</file>
+    <file>scalable/actions/mm-pencil-symbolic.svg</file>
+    <file>scalable/actions/mm-threads-symbolic.svg</file>
+    <file>scalable/actions/mm-drafts-symbolic.svg</file>
+    <file>scalable/actions/mm-agents-symbolic.svg</file>
+    <file>scalable/actions/mm-chevron-down-symbolic.svg</file>
+    <file>scalable/actions/mm-chevron-right-symbolic.svg</file>
+    <file>scalable/actions/mm-filter-symbolic.svg</file>
+    <file>scalable/actions/mm-search-symbolic.svg</file>
+    <file>scalable/actions/mm-home-symbolic.svg</file>
+    <file>scalable/actions/mm-bookmark-symbolic.svg</file>
+    <file>scalable/actions/mm-servers-symbolic.svg</file>
     <file>scalable/apps/ru.toxblh.Matras.svg</file>
   </gresource>
 </gresources>
