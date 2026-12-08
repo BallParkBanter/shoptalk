@@ -62,6 +62,7 @@ thread_local! {
 
 /// Logs a list's scroll position as it moves (one line per change).
 pub fn watch_scroll(name: &'static str, scroller: &gtk::ScrolledWindow) {
+    super::touch_debug::watch_scroll(name, scroller);
     if !enabled() {
         return;
     }

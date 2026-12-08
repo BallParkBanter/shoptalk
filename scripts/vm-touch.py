@@ -71,9 +71,16 @@ def serve():
                     x, y, ms = int(a[1]), int(a[2]), float(a[3]) if len(a) > 3 else 80
                     down(x, y); time.sleep(ms / 1000); up()
                 elif a[0] == "swipe":
+                    # swipe x1 y1 x2 y2 [ms] [hold_ms]: hold_ms is a finger resting
+                    # (with a 1 px wobble, as a real one does) before it moves.
                     x1, y1, x2, y2 = map(int, a[1:5]); ms = float(a[5]) if len(a) > 5 else 300
+                    hold = float(a[6]) if len(a) > 6 else 0
                     n = max(5, int(ms // 8))
                     down(x1, y1)
+                    t = 0.0
+                    while t < hold:
+                        time.sleep(0.016); t += 16
+                        move(x1 + (1 if int(t / 16) % 2 else 0), y1)
                     for i in range(1, n + 1):
                         time.sleep(ms / 1000 / n); move(x1 + (x2 - x1) * i // n, y1 + (y2 - y1) * i // n)
                     up()

@@ -85,6 +85,14 @@ impl ComposerField {
         card.append(&field);
         // A tap anywhere on the field types into it (shoptalk #11).
         super::touch_keyboard::tap_to_type(&card, &entry);
+        super::touch_debug::watch_text(
+            if label == "Reply" {
+                "thread-reply"
+            } else {
+                "channel-message"
+            },
+            &entry,
+        );
 
         // The Mattermost app's quick actions (shoptalk #8): @ starts a
         // mention, / a slash command (only in an empty field), the face opens

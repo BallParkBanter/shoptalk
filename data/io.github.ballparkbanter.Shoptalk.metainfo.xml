@@ -42,6 +42,11 @@
   </supports>
 
   <releases>
+    <release version="0.5.4" date="2026-12-08">
+      <description>
+        <p>Opens on the channel list. A tap on a message no longer opens its thread: use the reply count, or press and hold a message and pick Reply. Back from a thread goes back to the channel.</p>
+      </description>
+    </release>
     <release version="0.5.3" date="2026-12-08">
       <description>
         <p>No stutter on the first swipe after opening a conversation: a person going online or away no longer redraws all of their messages, only the dot on their picture changes.</p>

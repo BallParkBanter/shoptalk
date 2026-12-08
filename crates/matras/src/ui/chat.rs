@@ -1983,6 +1983,10 @@ impl ChatView {
         // Same number of items in the changed span: replace only the ones
         // that changed. One span from the first change to the last rebuilt
         // every row in between (shoptalk #16: 14 rows in one frame).
+        super::touch_debug::log(&format!(
+            "feed-rows-changed at {prefix}: -{removed} +{}",
+            end - prefix
+        ));
         if removed == end - prefix {
             for i in prefix..end {
                 if old[i] != new[i] {
