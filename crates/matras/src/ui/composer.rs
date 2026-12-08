@@ -133,6 +133,14 @@ impl ComposerField {
             .build();
         send.add_css_class("mm-send");
         send.add_css_class("empty");
+        // The composer's buttons leave the focus in the field (shoptalk #21):
+        // a press that took focus closed the keyboard, the window grew, the
+        // button moved out from under the finger and the tap never became a
+        // click, so Send needed a second tap. Mattermost and Huddle keep the
+        // keyboard up through a send.
+        send.set_focus_on_click(false);
+        emoji.set_focus_on_click(false);
+        emoji.set_can_focus(false);
 
         let actions = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -187,7 +195,17 @@ impl ComposerField {
         });
         send.connect_clicked({
             let submit = submit.clone();
-            move |_| submit()
+            let entry = entry.clone();
+            move |_| {
+                let had_focus = entry.has_focus();
+                super::touch_debug::log(&format!("send tapped, field focused={had_focus}"));
+                submit();
+                // Typing goes on: the field keeps focus and the keyboard stays.
+                if super::has_touchscreen() && had_focus {
+                    entry.grab_focus();
+                    super::touch_keyboard::osk_set_visible(true);
+                }
+            }
         });
 
         // The completion popover has first refusal on keys: Enter picks a
@@ -411,6 +429,8 @@ fn tool_button(icon: &str, tooltip: &str) -> gtk::Button {
         .build();
     button.add_css_class("flat");
     button.add_css_class("composer-tool");
+    // Leaves the focus, and the keyboard, with the field (shoptalk #21).
+    button.set_focus_on_click(false);
     button
 }
 
