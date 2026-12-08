@@ -54,6 +54,10 @@ struct Inner {
     /// one, drawn before the next frame (shoptalk #16).
     queued: Cell<bool>,
     signature: Cell<Option<u64>>,
+    /// Something changed while the list was off screen; it redraws when it
+    /// is shown again, before that frame (shoptalk #16: typing in a
+    /// conversation on a phone must not redraw a list nobody can see).
+    stale: Cell<bool>,
 }
 
 impl ChannelSidebar {
@@ -321,6 +325,17 @@ impl ChannelSidebar {
             source: RefCell::new(None),
             queued: Cell::new(false),
             signature: Cell::new(None),
+            stale: Cell::new(false),
+        });
+        inner.list.view.connect_map({
+            let weak = Rc::downgrade(&inner);
+            move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    if inner.stale.replace(false) {
+                        inner.redraw();
+                    }
+                }
+            }
         });
         *weak.borrow_mut() = Rc::downgrade(&inner);
         filter.connect_toggled({
@@ -438,6 +453,12 @@ impl Inner {
         let Some((state, avatars)) = self.source.borrow().clone() else {
             return;
         };
+        // Off screen (a phone showing a conversation): catch up when shown.
+        // The first draw happens regardless, so the list is ready.
+        if !self.list.view.is_mapped() && self.list.len() > 0 {
+            self.stale.set(true);
+            return;
+        }
         let st = state.borrow();
         let groups = st.sidebar_groups();
         let signature = {
