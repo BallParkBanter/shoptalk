@@ -41,6 +41,10 @@ const ME: &str = "uuuuuuuuuuuuuuuuuuuuuuuume";
 const LENA: &str = "uuuuuuuuuuuuuuuuuuuuuulena";
 const MIKK: &str = "uuuuuuuuuuuuuuuuuuuuuumikk";
 const SARA: &str = "uuuuuuuuuuuuuuuuuuuuuusara";
+/// Bots posting the way Bo's do (shoptalk #19): Seerr's webhook, and a
+/// ClaudeCast bridge bot.
+const SEERR_BOT: &str = "uuuuuuuuuuuuuuuuuuuuuseerr";
+const RIG_BOT: &str = "uuuuuuuuuuuuuuuuuuuuuuurig";
 const TEAM: &str = "tttttttttttttttttttttttcor";
 const GENERAL: &str = "cccccccccccccccccccccgener";
 const DEV: &str = "ccccccccccccccccccccccdeve";
@@ -52,6 +56,8 @@ const RELEASE: &str = "cccccccccccccccccccccrelea";
 const RANDOM: &str = "cccccccccccccccccccccrando";
 const FIELD: &str = "cccccccccccccccccccccfield";
 const SEERR: &str = "cccccccccccccccccccccseerr";
+const FAMILY: &str = "ccccccccccccccccccccfamily";
+const BUILDLOG: &str = "cccccccccccccccccccbuildlg";
 const DM_MIKK: &str = "cccccccccccccccccccccdmmik";
 const DM_SARA: &str = "cccccccccccccccccccccdmsar";
 
@@ -78,6 +84,17 @@ const EXTRA: &[(&str, &str, &str, &str, i64, i64, i64, bool)] = &[
         "O",
         3,
         1,
+        0,
+        false,
+    ),
+    (FAMILY, "family-app", "👪 family-app", "O", 4, 0, 0, false),
+    (
+        BUILDLOG,
+        "build-logs",
+        "📝 build-logs",
+        "O",
+        40,
+        0,
         0,
         false,
     ),
@@ -271,6 +288,8 @@ fn username(user_id: &str) -> &'static str {
         LENA => "lena",
         MIKK => "mikk",
         SARA => "sara",
+        SEERR_BOT => "Seerr",
+        RIG_BOT => "claude-code-rogstrix",
         _ => "anton",
     }
 }
@@ -314,6 +333,20 @@ fn filler_index(channel_id: &str) -> Option<usize> {
 }
 
 fn user(user_id: &str) -> Value {
+    if let Some(username) = match user_id {
+        SEERR_BOT => Some("Seerr"),
+        RIG_BOT => Some("claude-code-rogstrix"),
+        _ => None,
+    } {
+        return json!({
+            "id": user_id, "create_at": 1_700_000_000_000i64, "update_at": 1_700_000_000_000i64,
+            "delete_at": 0, "username": username, "first_name": "", "last_name": "",
+            "nickname": "", "email": "", "position": "", "roles": "system_user", "locale": "en",
+            "is_bot": true, "last_picture_update": 1_700_000_000_000i64,
+            "timezone": {"useAutomaticTimezone": "true", "automaticTimezone": "Europe/Tallinn", "manualTimezone": ""},
+            "props": {}, "notify_props": {},
+        });
+    }
     let (username, first, last, position) = match user_id {
         LENA => ("lena", "Lena", "Petrova", "Media engineer"),
         MIKK => ("mikk", "Mikk", "Tamm", "Release manager"),
@@ -537,7 +570,7 @@ async fn categories() -> Json<Value> {
              "muted": false, "collapsed": false, "channel_ids": channels},
             {"id": "apps_cat", "user_id": ME, "team_id": TEAM, "sort_order": 15,
              "sorting": "alpha", "type": "custom", "display_name": "Apps",
-             "muted": false, "collapsed": false, "channel_ids": [SEERR]},
+             "muted": false, "collapsed": false, "channel_ids": [SEERR, FAMILY, BUILDLOG]},
             {"id": "dm_cat", "user_id": ME, "team_id": TEAM, "sort_order": 20,
              "sorting": "recent", "type": "direct_messages", "display_name": "Direct Messages",
              "muted": false, "collapsed": false, "channel_ids": [DM_LENA, DM_MIKK, DM_SARA]}
@@ -683,7 +716,14 @@ async fn users_by_ids(Json(ids): Json<Vec<String>>) -> Json<Value> {
 
 async fn users_query(Query(q): Query<HashMap<String, String>>) -> Json<Value> {
     let _ = q;
-    Json(json!([user(ME), user(LENA), user(MIKK), user(SARA)]))
+    Json(json!([
+        user(ME),
+        user(LENA),
+        user(MIKK),
+        user(SARA),
+        user(SEERR_BOT),
+        user(RIG_BOT)
+    ]))
 }
 
 async fn statuses(Json(ids): Json<Vec<String>>) -> Json<Value> {
@@ -762,7 +802,14 @@ async fn file_thumbnail(Path(file_id): Path<String>) -> Response {
     jpeg(picture(w * 120 / h, 120, hue))
 }
 /// The server's image proxy (`/api/v4/image?url=`), used for link pictures.
-async fn proxied_image() -> Response {
+async fn proxied_image(Path(name): Path<String>) -> Response {
+    // Posters are portrait, as Seerr's are (shoptalk #19).
+    if let Some(n) = name.strip_prefix("poster-") {
+        let hue = n
+            .bytes()
+            .fold(0u8, |a, b| a.wrapping_mul(31).wrapping_add(b));
+        return jpeg(picture(400, 600, hue));
+    }
     jpeg(picture(640, 360, 200))
 }
 
@@ -771,6 +818,8 @@ async fn user_image(Path(user_id): Path<String>) -> Response {
         LENA => [0xE8, 0x6A, 0x33],
         MIKK => [0x2E, 0x9E, 0x6B],
         SARA => [0x3B, 0x74, 0xD8],
+        SEERR_BOT => [0x8B, 0x5C, 0xF6],
+        RIG_BOT => [0xC8, 0x24, 0x2E],
         _ => [0xC9, 0x9A, 0x1E],
     };
     let mut img = image::RgbImage::new(128, 128);
@@ -1032,6 +1081,7 @@ fn seed(app: &App) -> String {
 
     seed_images(app);
     seed_markdown(app);
+    seed_lookalikes(app);
 
     let root = app.add_post(
         DEV,
@@ -1227,6 +1277,135 @@ Last line after a rule.";
                 "ts": 1_765_000_000
             }]
         });
+    }
+}
+
+fn set_post(app: &App, id: &Value, f: impl FnOnce(&mut Value)) {
+    let mut db = app.db.lock().unwrap();
+    if let Some(post) = db.posts.iter_mut().find(|x| x.v["id"] == *id) {
+        f(&mut post.v);
+    }
+}
+
+/// Channels with the same kinds of posts as Bo's Mattermost screenshots
+/// (shoptalk #19), for comparing Shoptalk with the app side by side, and a
+/// busy Markdown channel for the speed gate. Movie titles are real (they are
+/// what Seerr posts); the posters are drawn here.
+fn seed_lookalikes(app: &App) {
+    let base = std::env::var("MM_IMAGE_BASE")
+        .or_else(|_| std::env::var("MM_TESTSERVER_ADDR"))
+        .unwrap_or_else(|_| "127.0.0.1:8065".to_string());
+    let day = 86_400_000i64;
+    let webhook = |props: Value| {
+        let mut p = props;
+        p["from_webhook"] = json!("true");
+        p["from_bot"] = json!("true");
+        p
+    };
+    // Seerr: one card per request, the poster on the right.
+    let seerr = [
+        (
+            "Fight Club (1999)",
+            ":tada: Available: \"Fight Club (1999)\" is now in Jellyfin",
+            "Available",
+            "fight",
+            3,
+        ),
+        (
+            "Containment (2015)",
+            ":tada: Available: \"Containment (2015)\" is now in Jellyfin",
+            "Available",
+            "containment",
+            3,
+        ),
+        (
+            "Ghost Soldier (2026)",
+            ":white_check_mark: Approved: \"Ghost Soldier (2026)\"",
+            "Processing",
+            "ghost",
+            1,
+        ),
+        (
+            "Avengers: Secret Wars (2027)",
+            ":white_check_mark: Approved: \"Avengers: Secret Wars (2027)\"",
+            "Processing",
+            "avengers",
+            0,
+        ),
+    ];
+    for (title, text, status, poster, days_ago) in seerr {
+        let p = app.add_post(SEERR, SEERR_BOT, "", "");
+        let at = p["create_at"].as_i64().unwrap_or_else(now) - days_ago * day;
+        set_post(app, &p["id"], |v| {
+            v["create_at"] = json!(at);
+            v["update_at"] = json!(at);
+            v["props"] = webhook(json!({"attachments": [{
+                "color": "#7D51D8",
+                "title": title,
+                "text": text,
+                "fields": [
+                    {"title": "Requested By:", "value": "BrayFam14", "short": false},
+                    {"title": "Status:", "value": status, "short": false}
+                ],
+                "thumb_url": format!("http://{base}/static/poster-{poster}.jpg")
+            }]}));
+        });
+    }
+
+    // family-app: the bridge bot's tool lines and a long code block, as in
+    // Bo's screenshot of the Mattermost app.
+    let long: String = (1..=127)
+        .map(|n| format!("    let step_{n} = keyboard.check({n});\n"))
+        .collect();
+    let file = "//! The on-screen keyboard (Phosh's OSK), for the message field.\n\
+//!\n\
+//! On a phone the keyboard opens when a text field is focused by touch, and\n\
+//! field loses focus. While it is open the window is shorter.\n\
+use gtk::prelude::*;\n\
+pub fn osk_set_visible(visible: bool) {\n\
+    if !has_touchscreen() {\n\
+        return;\n\
+    }\n\
+}\n";
+    for message in [
+        format!("```\n{long}```"),
+        "⚡ `sed -n 1,40p ~/projects/nura-design/crates/nura-ui/src/keyboard.rs; sed -n 105,420p ~/projects/nura-design/crates/nura-ui/src/keyboard.rs`".to_string(),
+        format!("↳ ✓\n```\n{file}```"),
+        "Both bundles are built. **0.6.0** is ready for the phone: `dist/shoptalk-0.6.0-aarch64.flatpak`".to_string(),
+    ] {
+        let p = app.add_post(FAMILY, RIG_BOT, &message, "");
+        set_post(app, &p["id"], |v| v["props"] = webhook(json!({})));
+    }
+
+    // build-logs: 40 posts of everything the Markdown renderer draws, for the
+    // speed gate to scroll through.
+    let samples = [
+        "### Build report\n| Target | Result | Time |\n| --- | --- | --- |\n| aarch64 | :white_check_mark: pass | 4m 12s |\n| x86_64 | :white_check_mark: pass | 2m 48s |\n\n- tests: **284** passed\n- gate: all rows PASS",
+        "```rust\nfn track_id(frame: &Frame) -> Option<u32> {\n    // not sender_id: that is the receiver's session\n    frame.header\n        .get(\"track\")\n        .and_then(|v| v.parse().ok())\n}\n\nfn main() {\n    let n = 42;\n    println!(\"{n}\");\n}\n```",
+        "Run `cargo test --release` then `scripts/speed-gate.sh 0.6.0 v05`:\n```bash\ncd ~/projects/shoptalk\nexport PATH=$HOME/.cargo/bin:$PATH # toolchain\nscripts/test.sh\n```",
+        "> Staging rejects binary websocket frames.\n> Hold the release until the proxy is fixed.\n\nAgreed, *holding*. See [the proxy notes](https://example.org/proxy) and ~~0.9.2~~ **0.9.3**.",
+        "Release checklist:\n- [x] Tests\n- [x] Bundles for both phones\n- [ ] Check on the phone\n- [ ] Tag and push",
+        "@anton the rollback is done :rocket: thanks @lena and @mikk :tada:",
+        "```json\n{\n  \"version\": \"0.6.0\",\n  \"arch\": [\"aarch64\", \"x86_64\"],\n  \"tests\": 284,\n  \"gate\": true\n}\n```",
+        "1. Pull the branch\n2. Run the tests\n   - unit\n   - replay\n3. Ship it\n\n---\nDone by **10:30**.",
+    ];
+    let authors = [RIG_BOT, SARA, RIG_BOT, MIKK, LENA, RIG_BOT, SARA, ME];
+    for i in 0..40 {
+        let author = authors[i % authors.len()];
+        let p = app.add_post(BUILDLOG, author, samples[(i * 3) % samples.len()], "");
+        if author == RIG_BOT {
+            set_post(app, &p["id"], |v| v["props"] = webhook(json!({})));
+        }
+        if i % 5 == 2 {
+            let post_id = p["id"].as_str().unwrap_or_default().to_string();
+            for (user_id, emoji) in [(LENA, "eyes"), (ME, "+1")] {
+                let reaction = json!({
+                    "user_id": user_id, "post_id": post_id, "emoji_name": emoji,
+                    "create_at": now(), "update_at": now(), "delete_at": 0, "channel_id": BUILDLOG,
+                });
+                apply_reaction(app, &post_id, &reaction, true);
+            }
+        }
     }
 }
 

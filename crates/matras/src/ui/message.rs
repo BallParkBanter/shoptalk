@@ -20,6 +20,25 @@ use crate::state::SharedState;
 /// without repeating the avatar and name.
 pub const GROUPING_WINDOW_MS: Millis = 5 * 60 * 1000;
 
+/// Whether `post` continues `prev` without its own picture and name: the
+/// Mattermost app's `areConsecutivePosts` (shoptalk #19). Same person, within
+/// five minutes, neither from a webhook (Seerr, the bridge bots), neither a
+/// system message. A new day starts a new run here too.
+pub fn continues(prev: &Post, post: &Post) -> bool {
+    let webhook = |p: &Post| {
+        p.props
+            .get("from_webhook")
+            .is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true"))
+    };
+    prev.user_id == post.user_id
+        && !prev.is_system()
+        && !post.is_system()
+        && !webhook(prev)
+        && !webhook(post)
+        && post.create_at.saturating_sub(prev.create_at) <= GROUPING_WINDOW_MS
+        && format_day(post.create_at) == format_day(prev.create_at)
+}
+
 /// The largest pointer movement between press and release that still reads
 /// as a click rather than a drag.
 const CLICK_DRAG_THRESHOLD: f64 = 4.0;
@@ -98,7 +117,7 @@ fn message_button_at(gesture: &gtk::GestureClick, x: f64, y: f64) -> bool {
     };
     let mut widget = row.pick(x, y, gtk::PickFlags::DEFAULT);
     while let Some(current) = widget {
-        if current.is::<gtk::Button>() {
+        if current.is::<gtk::Button>() || current.has_css_class("code-block-wrapper") {
             return true;
         }
         // A link is a button too: a tap on it follows the link, not the
@@ -351,15 +370,14 @@ pub fn build(
     if post.is_system() {
         return system_row(post, state, actions);
     }
-    // Shoptalk (Homefront look, shoptalk #2): your own messages sit on the
-    // right in green bubbles, with no face or name; everyone else's are grey
-    // bubbles beside a 32 px face.
+    // shoptalk #19: every post is laid out as the Mattermost app lays it out,
+    // your own included: full width, face, name and time, no bubble.
     let own = post.user_id == state.borrow().me.id;
 
     let row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(8)
-        .margin_top(if options.grouped { 4 } else { 10 })
+        .spacing(10)
+        .margin_top(if options.grouped { 0 } else { 10 })
         .build();
     // Tagged with its post id so the feed can be scrolled to a particular
     // message — that is how a search hit or an inbox entry lands on the thing
@@ -372,7 +390,8 @@ pub fn build(
 
     if own {
         row.add_css_class("own-message");
-    } else if options.grouped {
+    }
+    if options.grouped {
         // Keep the text aligned with the messages above it.
         row.append(&gtk::Box::builder().width_request(AVATAR).build());
     } else {
@@ -405,11 +424,7 @@ pub fn build(
         .spacing(1)
         .hexpand(true)
         .build();
-    if own {
-        body.set_halign(gtk::Align::End);
-    }
-
-    if !options.grouped && !own {
+    if !options.grouped {
         let name = gtk::Button::builder().label(&author_name).build();
         name.add_css_class("flat");
         name.add_css_class("author-button");
@@ -486,22 +501,26 @@ pub fn build(
                 .filter(|name| !name.is_empty())
         }
     };
-    // The text in one bubble; cards, files and reactions go under it.
+    // The message, straight on the background (no bubble); cards, files and
+    // reactions go under it.
     let bubble = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(2)
-        .halign(if own {
-            gtk::Align::End
-        } else {
-            gtk::Align::Start
-        })
+        .spacing(4)
+        .halign(gtk::Align::Fill)
         .build();
-    bubble.add_css_class("bubble");
-    if own {
-        bubble.add_css_class("mine");
-    }
+    bubble.add_css_class("post-message");
     crate::markdown::set_own_handle(&state.borrow().me.username);
-    for block in crate::markdown::parse_with(&post.message, &known) {
+    let mut blocks = crate::markdown::parse_with(&post.message, &known);
+    // "Edited" sits at the end of the text, dimmed, as the app's
+    // EditedIndicator does.
+    let mut edited_inline = false;
+    if post.is_edited() {
+        if let Some(crate::markdown::Block::Text(markup)) = blocks.last_mut() {
+            markup.push_str(EDITED_MARKUP);
+            edited_inline = true;
+        }
+    }
+    for block in blocks {
         bubble.append(&render_block(block, avatars, actions));
     }
     // Only emoji, one to eight: drawn large and without a bubble, as the
@@ -510,16 +529,13 @@ pub fn build(
         bubble.add_css_class("jumbo-emoji");
     }
 
-    if post.is_edited() {
-        let edited = gtk::Label::builder().label("(edited)").xalign(0.0).build();
-        edited.add_css_class("message-timestamp");
-        edited.add_css_class("dim-label");
+    if post.is_edited() && !edited_inline {
+        let edited = gtk::Label::builder().xalign(0.0).build();
+        edited.set_markup(EDITED_MARKUP.trim_start());
+        edited.add_css_class("message-body");
         bubble.append(&edited);
     }
     if bubble.first_child().is_some() {
-        if own {
-            bubble.set_tooltip_text(Some(&format_time(post.create_at)));
-        }
         body.append(&bubble);
     }
 
@@ -858,6 +874,8 @@ pub fn build(
             &row,
             post,
             actions,
+            state,
+            avatars,
             mine,
             options.show_thread_footer,
             &menu_opened,
@@ -866,8 +884,8 @@ pub fn build(
     }
     if let Some(receipt) = receipt {
         if own {
-            // "Read" under your own bubble, on the right.
-            receipt.set_halign(gtk::Align::End);
+            // "Read" under your own message.
+            receipt.set_halign(gtk::Align::Start);
             body.append(&receipt);
         } else {
             row.append(&receipt);
@@ -883,8 +901,14 @@ const LINK_CARD_WIDTH: i32 = 230;
 /// How wide a link card's text may grow, in characters.
 const LINK_CARD_CHARS: i32 = 27;
 
-/// How wide a bubble's text may grow, in characters.
-const BUBBLE_CHARS: i32 = 30;
+/// How wide a message's text may grow, in characters: as wide as the
+/// conversation (posts are full width, shoptalk #19). Wrapping labels take
+/// their width from the row; this only caps the natural width on a desktop.
+const BUBBLE_CHARS: i32 = 90;
+
+/// The app's EditedIndicator: "Edited" after the text, at half opacity and
+/// the small size (Body 75).
+const EDITED_MARKUP: &str = " <span size=\"small\" fgalpha=\"50%\">Edited</span>";
 
 /// The face beside a message (the approved sheet's 32 px).
 const AVATAR: i32 = 32;
@@ -896,6 +920,8 @@ fn attach_post_context_menu(
     row: &gtk::Box,
     post: &Post,
     actions: &MessageActions,
+    state: &SharedState,
+    avatars: &Avatars,
     mine: bool,
     offer_reply: bool,
     menu_opened: &Rc<Cell<bool>>,
@@ -956,14 +982,36 @@ fn attach_post_context_menu(
     // selection menu and wins; the avatar, name and margins open this one.
     // Make labels unselectable on touch (as Android does) if that matters.
     long_press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    // A finger's press and hold opens the Mattermost app's bottom sheet
+    // (shoptalk #19); on a code block, its "Copy Code" sheet.
     long_press.connect_pressed({
         let menu_opened = menu_opened.clone();
+        let (post, state, avatars, actions) = (
+            post.clone(),
+            state.clone(),
+            avatars.clone(),
+            actions.clone(),
+        );
         move |gesture, x, y| {
             if let Some(row) = gesture.widget() {
                 super::touch_debug::log("long-press menu opened");
                 menu_opened.set(true);
                 gesture.set_state(gtk::EventSequenceState::Claimed);
-                open(&row, x, y);
+                if let Some(code) = code_at(&row, x, y) {
+                    super::post_sheet::code_options(&row, &code);
+                    return;
+                }
+                super::post_sheet::post_options(
+                    &row,
+                    super::post_sheet::PostSheet {
+                        post: &post,
+                        state: &state,
+                        avatars: &avatars,
+                        actions: &actions,
+                        mine,
+                        offer_reply,
+                    },
+                );
             }
         }
     });
@@ -2125,70 +2173,117 @@ fn render_block(
             label.upcast()
         }
         crate::markdown::Block::Table { header, rows } => table(&header, &rows, actions),
-        crate::markdown::Block::Code { text, language } => {
-            // Long blocks fold to their first lines with "+N more lines",
-            // as the Mattermost app shows them (shoptalk #13); a tap unfolds.
-            let lines: Vec<&str> = text.lines().collect();
-            if lines.len() > CODE_FOLD_LINES + 1 {
-                let short = lines[..CODE_FOLD_LINES].join("\n");
-                let hidden = lines.len() - CODE_FOLD_LINES;
-                label.set_text(&short);
-                let block = render_code(&label, &language);
-                let more = gtk::Button::builder()
-                    .label(format!("+{hidden} more lines"))
-                    .halign(gtk::Align::Start)
-                    .build();
-                more.add_css_class("flat");
-                more.add_css_class("code-more");
-                more.connect_clicked({
-                    let label = label.clone();
-                    move |more| {
-                        if label.text().as_str() == text {
-                            label.set_text(&short);
-                            more.set_label(&format!("+{hidden} more lines"));
-                        } else {
-                            label.set_text(&text);
-                            more.set_label("Show less");
-                        }
-                    }
-                });
-                let column = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Vertical)
-                    .build();
-                column.append(&block);
-                column.append(&more);
-                return column.upcast();
-            }
-            label.set_text(&text);
-            render_code(&label, &language)
-        }
+        crate::markdown::Block::Code { text, language } => code_block(&text, &language),
     }
 }
 
-/// How many lines of a long code block show before "+N more lines".
+/// How many lines of a code block show in the conversation before "+N more
+/// lines" (mattermost-mobile `markdown_code_block` `MAX_LINES`).
 const CODE_FOLD_LINES: usize = 4;
 
-/// A code block: the monospaced label in its scroller, with the fence's
-/// language in the top corner when it names one.
-fn render_code(label: &gtk::Label, language: &str) -> gtk::Widget {
-    label.set_wrap(false);
+/// A code block as the Mattermost app draws it (shoptalk #19): the theme's
+/// code colours (Indigo: Solarized Dark), lines numbered when there is more
+/// than one, the first four lines and "+N more lines", the language in the top
+/// corner. Lines do not wrap. A tap opens the whole block full screen, a press
+/// and hold offers "Copy Code".
+fn code_block(text: &str, language: &str) -> gtk::Widget {
+    let lines: Vec<&str> = text.lines().collect();
+    let shown = &lines[..lines.len().min(CODE_FOLD_LINES)];
+    let label = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(false)
+        .can_focus(false)
+        .build();
+    label.set_markup(&crate::highlight::block(
+        language,
+        shown,
+        lines.len() > 1,
+        1,
+    ));
     label.add_css_class("message-code");
     label.add_css_class("monospace");
-    let scroller = code_scroller(label);
-    if language.trim().is_empty() {
-        return scroller.upcast();
-    }
-    // The language named in the fence, in the block's top corner, as
-    // the official app labels it (shoptalk #13).
-    let tag = gtk::Label::builder()
-        .label(language.trim())
-        .halign(gtk::Align::End)
-        .valign(gtk::Align::Start)
+    // Clipped at the right edge, as in the app; swipe sideways to read on.
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::External)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .child(&label)
         .build();
-    tag.add_css_class("code-language");
-    let overlay = gtk::Overlay::builder().child(&scroller).build();
-    overlay.add_overlay(&tag);
-    overlay.upcast()
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .build();
+    column.append(&scroller);
+    let block = gtk::Overlay::builder().child(&column).build();
+    block.add_css_class("code-block");
+    if !language.trim().is_empty() {
+        let tag = gtk::Label::builder()
+            .label(language.trim())
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .build();
+        tag.add_css_class("code-language");
+        block.add_overlay(&tag);
+    }
+    let wrapper = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .build();
+    wrapper.append(&block);
+    if lines.len() > CODE_FOLD_LINES {
+        let n = lines.len() - CODE_FOLD_LINES;
+        let more = gtk::Label::builder()
+            .label(format!(
+                "+{n} more {}",
+                if n == 1 { "line" } else { "lines" }
+            ))
+            .xalign(0.0)
+            .build();
+        more.add_css_class("code-more");
+        wrapper.append(&more);
+    }
+    // Found again by the row's press and hold, which offers "Copy Code" here.
+    unsafe {
+        wrapper.set_data("code-text", text.to_string());
+    }
+    wrapper.add_css_class("code-block-wrapper");
+    let tap = gtk::GestureClick::new();
+    let press_at: Rc<Cell<(f64, f64)>> = Rc::new(Cell::new((0.0, 0.0)));
+    tap.connect_pressed({
+        let press_at = press_at.clone();
+        move |_, _, x, y| press_at.set((x, y))
+    });
+    tap.connect_released({
+        let (text, language) = (text.to_string(), language.to_string());
+        move |gesture, _, x, y| {
+            if !is_click(press_at.get(), (x, y)) {
+                return;
+            }
+            if let Some(w) = gesture.widget() {
+                super::touch_debug::log("code block: full screen");
+                super::post_sheet::code_view(&w, &text, &language);
+            }
+        }
+    });
+    wrapper.add_controller(tap);
+    wrapper.upcast()
+}
+
+/// The code block (its text) at a point in a row, if any.
+fn code_at(row: &gtk::Widget, x: f64, y: f64) -> Option<String> {
+    let mut w = row.pick(x, y, gtk::PickFlags::DEFAULT);
+    while let Some(current) = w {
+        if current.has_css_class("code-block-wrapper") {
+            return unsafe {
+                current
+                    .data::<String>("code-text")
+                    .map(|p| p.as_ref().clone())
+            };
+        }
+        if &current == row {
+            break;
+        }
+        w = current.parent();
+    }
+    None
 }
 
 /// A Markdown table as a grid with ruled cells, the header apart and the
@@ -2365,29 +2460,6 @@ fn fit_columns(widths: &[i32], floor: &[i32], budget: i32) -> Vec<i32> {
         .map(|(&w, &f)| ((w * budget) / total).max(f.min(w)))
         .collect()
 }
-
-fn code_scroller(label: &gtk::Label) -> gtk::ScrolledWindow {
-    // Long lines scroll rather than widening the whole conversation.
-    let scroller = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .propagate_natural_width(CODE_SCROLLER_PROPAGATES_NATURAL_WIDTH)
-        // In a bubble, which is only as wide as what it holds, a scroller
-        // that does not propagate its width collapsed to a sliver; it gets
-        // the width of a phone's bubble instead (shoptalk #2).
-        .min_content_width(CODE_MIN_WIDTH)
-        .child(label)
-        .build();
-    scroller.add_css_class("message-code-frame");
-    scroller
-}
-
-const CODE_SCROLLER_PROPAGATES_NATURAL_WIDTH: bool = false;
-
-/// A code block's width in a bubble: the approved sheet's 270 px bubble less
-/// its padding.
-const CODE_MIN_WIDTH: i32 = 240;
 
 /// Marks put into the text so the buffer can be found again after the markup
 /// has been parsed: where a picture goes, and where a link starts and ends.
@@ -3466,8 +3538,9 @@ pub fn day_separator(day: &str) -> gtk::Widget {
 
     let row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(8)
+        .spacing(12)
         .build();
+    row.add_css_class("date-separator");
     row.append(&separator_line());
     row.append(&label);
     row.append(&separator_line());
@@ -3993,8 +4066,19 @@ mod tests {
     }
 
     #[test]
-    fn long_code_lines_scroll_without_widening_the_message_pane() {
-        const { assert!(!CODE_SCROLLER_PROPAGATES_NATURAL_WIDTH) };
+    fn grouping_follows_the_mattermost_app() {
+        let mut a = Post::default();
+        a.user_id = "u".into();
+        a.create_at = 1_000;
+        let mut b = a.clone();
+        b.create_at = 1_000 + GROUPING_WINDOW_MS;
+        assert!(continues(&a, &b));
+        // Webhook posts (Seerr, the bridge bots) always show their header.
+        b.props = serde_json::from_str(r#"{"from_webhook":"true"}"#).unwrap();
+        assert!(!continues(&a, &b));
+        let mut c = a.clone();
+        c.user_id = "v".into();
+        assert!(!continues(&a, &c));
     }
 
     fn names(markup: &str) -> Vec<&str> {
@@ -4026,7 +4110,7 @@ mod tests {
         // A URL is full of colons and none of them are emoji.
         assert!(names("<a href=\"https://x.test/a:shipit:b\">link</a>").is_empty());
         // Inline code is someone showing the shortcode, not using it.
-        assert!(names("<tt><span background=\"#00000018\"> :shipit: </span></tt>").is_empty());
+        assert!(names("<tt><span background=\"#DDDFE41F\">:shipit:</span></tt>").is_empty());
         // The visible text of a link still counts.
         assert_eq!(names("<a href=\"https://x.test\">:shipit:</a>"), ["shipit"]);
     }

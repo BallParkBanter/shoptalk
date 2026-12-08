@@ -3111,8 +3111,7 @@ fn build_feed_items(
     }
 
     let mut unread_drawn = false;
-    let mut last_author: Option<String> = None;
-    let mut last_at: Millis = 0;
+    let mut last_author: Option<&Post> = None;
     let mut last_day: Option<String> = None;
     let mut system_run: Vec<&Post> = Vec::new();
 
@@ -3141,17 +3140,14 @@ fn build_feed_items(
         }
 
         flush_system(&mut system_run, &mut items);
-        let author = state.borrow().author_name(post);
-        let grouped = last_author.as_deref() == Some(author.as_str())
-            && post.create_at.saturating_sub(last_at) < message::GROUPING_WINDOW_MS;
+        let grouped = last_author.is_some_and(|prev| message::continues(prev, post));
         items.push(FeedItem::Post {
             post: Rc::new(post.clone()),
             grouped,
             highlight: false,
             revision: post_revision(post, state),
         });
-        last_author = Some(author);
-        last_at = post.create_at;
+        last_author = Some(post);
     }
     flush_system(&mut system_run, &mut items);
     items
@@ -3180,9 +3176,8 @@ fn groups_with(prev: Option<&Post>, post: &Post, state: &SharedState) -> bool {
     let Some(prev) = prev else {
         return false;
     };
-    message::format_day(post.create_at) == message::format_day(prev.create_at)
-        && state.borrow().author_name(post) == state.borrow().author_name(prev)
-        && post.create_at.saturating_sub(prev.create_at) < message::GROUPING_WINDOW_MS
+    let _ = state;
+    message::continues(prev, post)
 }
 
 /// Colours a header button while its feature is on.
@@ -3303,7 +3298,8 @@ mod tests {
             ..Default::default()
         }]);
         let prev = post("u1", 1_000);
-        let next = post("u1", 1_000 + message::GROUPING_WINDOW_MS);
+        // Mattermost groups up to and including five minutes (`<=`).
+        let next = post("u1", 1_000 + message::GROUPING_WINDOW_MS + 1);
         assert!(!groups_with(Some(&prev), &next, &state));
     }
 

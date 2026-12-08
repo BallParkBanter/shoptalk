@@ -513,3 +513,53 @@ listview.cl-under-tabs { padding-bottom: 92px; }
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 -12px 18px rgba(0, 0, 0, 0.85), 0 6px 20px rgba(0, 0, 0, 0.5); }
 .cl-tabs .cl-tab, .cl-tabs .cl-tab > button { color: rgba(227, 228, 232, 0.64); -gtk-icon-size: 26px; min-height: 56px; background: none; box-shadow: none; padding: 0; }
 .cl-tabs .cl-tab.cl-tab-on { color: #5D89EA; }
+
+/* ── shoptalk #19: posts as the Mattermost app draws them ───────────────
+   mattermost-mobile post_list/post: 16 px side padding, 32 px picture and
+   10 px gap, name Body 200 SemiBold, time Body 75 at 50 %, message Body 200
+   (16/24). Colours: Bo's Indigo theme (centerChannelColor #DDDFE4, links
+   #5D89EA, buttonBg #4A7CE8, newMessageSeparator #81A3EF); the background
+   stays Shoptalk's black (shoptalk #6). No bubbles, your own posts included. */
+.message-row { padding: 0 16px; color: #DDDFE4; }
+.message-row .post-message .message-body,
+.message-row .post-message label.message-body { font-size: 16px; line-height: 1.5; color: #DDDFE4; }
+.message-row .author-button, .message-row .author-button label {
+  font-size: 16px; font-weight: 600; color: #DDDFE4; }
+.message-row .message-timestamp { font-size: 12px; opacity: 0.5; }
+.message-row .bot-tag {
+  font-size: 10px; font-weight: 600; padding: 0 4px; border-radius: 4px;
+  background: rgba(221, 223, 228, 0.08); color: #DDDFE4; }
+/* Code blocks: Solarized Dark (Indigo's code theme), square-ish corners,
+   lines not wrapped, "+N more lines" under the block. */
+.code-block { background: #002B36; border: 1px solid rgba(221, 223, 228, 0.15); border-radius: 3px; }
+.code-block .message-code, .code-view .message-code {
+  font-size: 13px; line-height: 1.9; padding: 5px 8px; color: #839496; }
+.code-view, .code-view > viewport { background: #002B36; }
+.code-block .code-language {
+  font-size: 12px; color: #FFFFFF; background: alpha(#182339, 0.8);
+  border-radius: 0 3px 0 0; padding: 6px; }
+.code-block-wrapper .code-more {
+  color: rgba(221, 223, 228, 0.4); font-size: 11px; padding: 2px 0 0 0; }
+/* Dates and the New Messages line. */
+.date-separator { margin: 8px 16px; }
+.date-separator separator { background: rgba(221, 223, 228, 0.1); min-height: 1px; }
+.date-separator .day-separator { font-size: 12px; font-weight: 600; opacity: 1; color: #DDDFE4; }
+.unread-line { margin: 0 16px; min-height: 28px; }
+.unread-line separator { background: #81A3EF; min-height: 1px; }
+.unread-line-label { color: #81A3EF; font-size: 12px; font-weight: 600; }
+/* Reactions: 32 px chips, square corners, yours outlined in buttonBg. */
+.message-row .reaction-chip {
+  min-height: 32px; padding: 0 8px; border-radius: 4px; border: 1px solid transparent;
+  background: rgba(221, 223, 228, 0.08); font-size: 18px; }
+.message-row .reaction-chip.mine { background: rgba(74, 124, 232, 0.08); border-color: #4A7CE8; }
+.message-row .reaction-count { font-size: 14px; font-weight: 600; color: rgba(221, 223, 228, 0.56); }
+.message-row .reaction-chip.mine .reaction-count { color: #4A7CE8; }
+.message-row .thread-link, .message-row .thread-link label {
+  font-size: 14px; font-weight: 600; color: #5D89EA; }
+/* The press-and-hold sheet: reaction bar, then 48 px option rows. */
+.post-sheet .reaction-bar-emoji { min-height: 48px; min-width: 48px; padding: 0; border-radius: 8px;
+  background: rgba(221, 223, 228, 0.08); font-size: 26px; -gtk-icon-size: 26px; }
+.post-sheet .sheet-option { min-height: 48px; padding: 0 20px; border-radius: 0; font-size: 16px; }
+.post-sheet .sheet-option image { -gtk-icon-size: 24px; color: rgba(221, 223, 228, 0.64); }
+.post-sheet .sheet-option.destructive, .post-sheet .sheet-option.destructive image { color: #D24B4E; }
+.post-sheet separator { margin: 4px 0; background: rgba(221, 223, 228, 0.1); }

@@ -18,9 +18,13 @@ pub const MENTION_SCHEME: &str = "mm-mention:";
 pub const CHANNEL_SCHEME: &str = "mm-channel:";
 /// `#hashtag` links (shoptalk #13): searches for the tag.
 pub const HASHTAG_SCHEME: &str = "mm-hashtag:";
-/// The Onyx theme's mention highlight (Mattermost `mentionHighlightBg` and
-/// `mentionHighlightLink`): your own name and @here / @channel / @all.
-const MENTION_HIGHLIGHT: (&str, &str) = ("#0D6E6E", "#A4F4F4");
+/// The Indigo theme's mention highlight (Mattermost `mentionHighlightBg` and
+/// `mentionHighlightLink`), Bo's theme in the Mattermost app (shoptalk #19):
+/// your own name and @here / @channel / @all.
+const MENTION_HIGHLIGHT: (&str, &str) = ("#133A91", "#A4F4F4");
+/// Inline code: the app's `codeSpan`, monospace on a faint tint of the text
+/// colour, no border and no padding.
+pub const INLINE_CODE_OPEN: &str = "<tt><span background=\"#DDDFE41F\">";
 
 /// A message split into things a widget can be built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,9 +115,9 @@ pub fn parse_with(message: &str, known: &dyn Fn(&str) -> Option<String>) -> Vec<
             },
             // Inline code is a span, not a block: it belongs in the sentence.
             Event::Code(t) => {
-                text.push_str("<tt><span background=\"#00000018\"> ");
+                text.push_str(INLINE_CODE_OPEN);
                 text.push_str(&escape(&t));
-                text.push_str(" </span></tt>");
+                text.push_str("</span></tt>");
             }
             Event::Start(Tag::Strong) => text.push_str("<b>"),
             Event::End(TagEnd::Strong) => text.push_str("</b>"),
