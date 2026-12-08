@@ -893,7 +893,8 @@ impl Switcher {
         on_status: impl Fn(String) + 'static,
     ) -> Self {
         // 36 px: the approved sheet's own face in the top row.
-        let avatar = adw::Avatar::builder().size(36).build();
+        // The "you" tab's face (shoptalk #14).
+        let avatar = adw::Avatar::builder().size(30).build();
         let avatar_dot = presence_dot(avatar.size());
         let header_dot = super::profile::header_presence_badge_size(avatar.size());
         avatar_dot.set_size_request(header_dot, header_dot);

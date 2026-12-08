@@ -385,10 +385,8 @@ fn bind(p: &Parts, item: &Item, avatars: &crate::avatars::Avatars) {
                     p.badge.set_text(&count.to_string());
                     p.badge.set_visible(true);
                 }
-                TopKind::Threads if *dot => {
-                    p.root.add_css_class("cl-bold");
-                    p.dot.set_visible(true);
-                }
+                // Unread threads: the row goes bold, as in the app.
+                TopKind::Threads if *dot => p.root.add_css_class("cl-bold"),
                 _ => {}
             }
         }
