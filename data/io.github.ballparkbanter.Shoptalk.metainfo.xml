@@ -42,6 +42,11 @@
   </supports>
 
   <releases>
+    <release version="0.5.1" date="2026-12-08">
+      <description>
+        <p>The tab bar under the channel list is solid, so channel names no longer show through it while the list scrolls.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-08">
       <description>
         <p>A new channel list laid out like the Mattermost app: the team name with the server under it, a filter for unread channels, Find channels, Threads, Drafts and Agents, then your categories (tap a heading to fold it), and tabs at the bottom for Home, Search, Mentions, Saved and you. Built for speed: the list only redraws the rows that change. A swipe that starts on a link or a mention now scrolls the conversation instead of opening the link, and a swipe never opens a thread by accident.</p>
