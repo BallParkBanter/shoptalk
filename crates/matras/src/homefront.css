@@ -377,8 +377,8 @@ banner.call-banner button {
   padding: 0;
   background: none;
   box-shadow: none;
-  color: rgba(227, 228, 232, 0.64);
-  -gtk-icon-size: 22px;
+  color: rgba(227, 228, 232, 0.72);
+  -gtk-icon-size: 24px;
 }
 .composer-tool:disabled,
 .composer-tool:disabled > button {

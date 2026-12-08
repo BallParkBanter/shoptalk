@@ -110,6 +110,8 @@ impl ComposerField {
         });
         let emoji = chat::composer_emoji_button(&entry, context);
         emoji.add_css_class("composer-tool");
+        emoji.set_icon_name("mm-emoticon-symbolic");
+        emoji.set_valign(gtk::Align::Center);
         tools.append(&at);
         tools.append(&slash);
         tools.append(&emoji);

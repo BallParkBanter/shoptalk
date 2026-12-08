@@ -2996,8 +2996,8 @@ fn composer_options_menu() -> adaptive_menu::Menu {
 
 fn composer_options_button(menu: adaptive_menu::Menu) -> gtk::ToggleButton {
     let (button, _) = adaptive_menu::menu_button(
-        // The approved sheet's "+" (Shoptalk); upstream draws a grid.
-        "list-add-symbolic",
+        // The Mattermost app's thin "+" (shoptalk #8); upstream draws a grid.
+        "mm-plus-symbolic",
         "More Message Options",
         menu,
         "Message Options",
