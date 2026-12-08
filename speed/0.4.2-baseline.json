@@ -2,163 +2,163 @@
  "label": "0.4.2-baseline",
  "layout": "v04",
  "host_load": [
-  1.28515625,
-  2.4111328125,
-  4.2392578125
+  2.9189453125,
+  2.21875,
+  2.697265625
  ],
- "text": "speed gate 094935 the quick brown fox jumps over the lazy dog 0123456789 and again quick fox",
- "got": "speed gate 094935 the quick brown fox jumps over the lazy dog 0123456789 and again quick fox",
+ "text": "speed gate 102347 the quick brown fox jumps over the lazy dog 0123456789 and again quick fox",
+ "got": "speed gate 102347 the quick brown fox jumps over the lazy dog 0123456789 and again quick fox",
  "result": {
-  "start_ms": 472.5,
-  "start_app_ms": 411.969,
+  "start_ms": 487.759,
+  "start_app_ms": 425.158,
   "open_ms": [
-   10.628,
-   11.712,
-   11.472,
-   12.147,
-   11.824,
-   11.692
+   13.321,
+   32.367,
+   12.061,
+   14.525,
+   14.809,
+   13.639
   ],
   "back_ms": [
-   12.25,
-   5.969,
-   25.343,
-   11.261,
-   8.218,
-   18.514
+   12.135,
+   14.06,
+   26.015,
+   10.467,
+   10.088,
+   21.192
   ],
   "swipes": [
    {
     "step": "swipe-0-230-300",
     "moved": true,
     "room": true,
-    "frames": 177,
-    "worst_work_ms": 9.208,
-    "over_16_7": 0,
-    "worst_app_ms": 3.187,
-    "app_over_16_7": 0,
-    "worst_gap_ms": 20.608
+    "frames": 171,
+    "worst_work_ms": 39.418,
+    "over_16_7": 1,
+    "worst_app_ms": 35.782,
+    "app_over_16_7": 1,
+    "worst_gap_ms": 52.805
    },
    {
     "step": "swipe-1-150-320",
     "moved": true,
     "room": true,
     "frames": 182,
-    "worst_work_ms": 6.201,
+    "worst_work_ms": 9.919,
     "over_16_7": 0,
-    "worst_app_ms": 2.773,
+    "worst_app_ms": 2.429,
     "app_over_16_7": 0,
-    "worst_gap_ms": 21.511
+    "worst_gap_ms": 22.19
    },
    {
     "step": "swipe-2-300-260",
     "moved": true,
     "room": true,
-    "frames": 182,
-    "worst_work_ms": 12.009,
-    "over_16_7": 0,
-    "worst_app_ms": 2.244,
+    "frames": 177,
+    "worst_work_ms": 43.801,
+    "over_16_7": 1,
+    "worst_app_ms": 2.883,
     "app_over_16_7": 0,
-    "worst_gap_ms": 93.83
+    "worst_gap_ms": 111.399
    },
    {
     "step": "swipe-3-230-450",
     "moved": true,
     "room": true,
-    "frames": 182,
-    "worst_work_ms": 5.716,
+    "frames": 183,
+    "worst_work_ms": 14.205,
     "over_16_7": 0,
-    "worst_app_ms": 1.652,
+    "worst_app_ms": 2.276,
     "app_over_16_7": 0,
-    "worst_gap_ms": 20.716
+    "worst_gap_ms": 22.776
    },
    {
     "step": "swipe-4-120-400",
     "moved": true,
     "room": true,
-    "frames": 185,
-    "worst_work_ms": 5.511,
+    "frames": 187,
+    "worst_work_ms": 10.781,
     "over_16_7": 0,
-    "worst_app_ms": 2.421,
+    "worst_app_ms": 1.922,
     "app_over_16_7": 0,
-    "worst_gap_ms": 20.706
+    "worst_gap_ms": 20.647
    },
    {
     "step": "swipe-5-330-600",
     "moved": true,
     "room": true,
-    "frames": 181,
-    "worst_work_ms": 5.658,
+    "frames": 185,
+    "worst_work_ms": 8.057,
     "over_16_7": 0,
-    "worst_app_ms": 1.952,
+    "worst_app_ms": 1.938,
     "app_over_16_7": 0,
-    "worst_gap_ms": 20.053
+    "worst_gap_ms": 20.622
    },
    {
     "step": "swipe-6-230-700",
     "moved": true,
     "room": true,
-    "frames": 185,
-    "worst_work_ms": 5.837,
+    "frames": 182,
+    "worst_work_ms": 14.809,
     "over_16_7": 0,
-    "worst_app_ms": 2.534,
+    "worst_app_ms": 1.799,
     "app_over_16_7": 0,
-    "worst_gap_ms": 22.063
+    "worst_gap_ms": 24.111
    },
    {
     "step": "swipe-7-150-280",
     "moved": true,
     "room": true,
-    "frames": 173,
-    "worst_work_ms": 7.938,
-    "over_16_7": 0,
-    "worst_app_ms": 3.332,
+    "frames": 172,
+    "worst_work_ms": 17.864,
+    "over_16_7": 1,
+    "worst_app_ms": 1.994,
     "app_over_16_7": 0,
-    "worst_gap_ms": 22.977
+    "worst_gap_ms": 26.626
    },
    {
     "step": "swipe-8-300-350",
     "moved": true,
     "room": true,
     "frames": 178,
-    "worst_work_ms": 5.614,
+    "worst_work_ms": 9.365,
     "over_16_7": 0,
-    "worst_app_ms": 1.867,
+    "worst_app_ms": 1.977,
     "app_over_16_7": 0,
-    "worst_gap_ms": 174.001
+    "worst_gap_ms": 160.44
    },
    {
     "step": "swipe-9-230-520",
     "moved": true,
     "room": true,
-    "frames": 184,
-    "worst_work_ms": 5.378,
+    "frames": 186,
+    "worst_work_ms": 10.239,
     "over_16_7": 0,
-    "worst_app_ms": 2.816,
+    "worst_app_ms": 2.233,
     "app_over_16_7": 0,
-    "worst_gap_ms": 21.173
+    "worst_gap_ms": 19.928
    },
    {
     "step": "swipe-10-200-250",
     "moved": true,
     "room": true,
-    "frames": 188,
-    "worst_work_ms": 5.118,
+    "frames": 186,
+    "worst_work_ms": 6.899,
     "over_16_7": 0,
-    "worst_app_ms": 2.336,
+    "worst_app_ms": 1.851,
     "app_over_16_7": 0,
-    "worst_gap_ms": 21.395
+    "worst_gap_ms": 21.752
    },
    {
     "step": "swipe-11-260-640",
     "moved": true,
     "room": true,
     "frames": 185,
-    "worst_work_ms": 5.776,
+    "worst_work_ms": 6.226,
     "over_16_7": 0,
-    "worst_app_ms": 1.953,
+    "worst_app_ms": 2.024,
     "app_over_16_7": 0,
-    "worst_gap_ms": 21.798
+    "worst_gap_ms": 19.726
    }
   ],
   "folds": [],
@@ -166,27 +166,27 @@
    "typed": 92,
    "keys_seen": 0,
    "server_got_same": true,
-   "worst_work_ms": 13.654,
-   "over_16_7": 0
+   "worst_work_ms": 23.471,
+   "over_16_7": 1
   }
  },
  "table": [
   [
    "Start to channel list (warm)",
    "< 1000 ms",
-   "472 ms (app: 412)",
+   "488 ms (app: 425)",
    "PASS"
   ],
   [
    "Open a cached channel (6 taps)",
    "< 150 ms",
-   "median 12, worst 12 ms",
+   "median 14, worst 32 ms",
    "PASS"
   ],
   [
    "Tap to response: back to list (6 taps)",
    "< 100 ms",
-   "median 12, worst 25 ms",
+   "median 13, worst 26 ms",
    "PASS"
   ],
   [
@@ -198,14 +198,14 @@
   [
    "Scrolling frames, whole frame (VM draws in software)",
    "none > 16.7 ms",
-   "worst 12.0 ms, 0 of 2182 over",
-   "PASS"
+   "worst 43.8 ms, 3 of 2174 over",
+   "FAIL"
   ],
   [
    "Scrolling frames, app part (before drawing)",
    "none > 16.7 ms",
-   "worst 3.3 ms, 0 of 2182 over",
-   "PASS"
+   "worst 35.8 ms, 1 of 2174 over",
+   "FAIL"
   ],
   [
    "Fold / unfold a category",
@@ -222,8 +222,8 @@
   [
    "Typing frames (work per frame)",
    "none > 16.7 ms",
-   "worst 13.7 ms, 0 over",
-   "PASS"
+   "worst 23.5 ms, 1 over",
+   "FAIL"
   ]
  ]
 }
