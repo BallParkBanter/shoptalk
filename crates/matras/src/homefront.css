@@ -488,7 +488,9 @@ button.mm-send.empty {
 listview.cl-list, listview.cl-list > row { background: transparent; }
 listview.cl-list > row { padding: 0; margin: 0; border-radius: 0; min-height: 0; }
 listview.cl-list > row:hover, listview.cl-list > row:selected { background: transparent; }
-listview.cl-under-tabs { padding-bottom: 96px; }
+/* The bar (56 px) and its margin (18 px) plus room to breathe: the last row
+   scrolls fully above the bar. */
+listview.cl-under-tabs { padding-bottom: 92px; }
 .cl-row { padding: 9px 18px 9px 18px; min-height: 22px; font-size: 16.5px; color: rgba(227, 228, 232, 0.72); }
 .cl-row .cl-icon { color: rgba(227, 228, 232, 0.64); }
 .cl-row.cl-bold, .cl-row.cl-bold .cl-name { color: #E3E4E8; font-weight: 700; }
@@ -504,7 +506,10 @@ listview.cl-under-tabs { padding-bottom: 96px; }
 .cl-row .cl-call { color: #3DB887; }
 .cl-badge { background: #4A7CE8; color: #FFFFFF; border-radius: 10px; padding: 0 7px; font-size: 12px; font-weight: 700; min-height: 18px; }
 .cl-badge.urgent { background: #D24B4E; }
-.cl-tabs { margin: 0 14px 18px 14px; min-height: 56px; border-radius: 28px; background: rgba(41, 44, 51, 0.85);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 20px rgba(0, 0, 0, 0.5); }
+/* Nearly solid, like the Mattermost app's tab bar: rows passing under it
+   must not read through (shoptalk #14 review). */
+.cl-tabs { margin: 0 14px 18px 14px; min-height: 56px; border-radius: 28px; background: rgba(25, 27, 31, 0.97);
+  border: 1px solid rgba(227, 228, 232, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 -12px 18px rgba(0, 0, 0, 0.85), 0 6px 20px rgba(0, 0, 0, 0.5); }
 .cl-tabs .cl-tab, .cl-tabs .cl-tab > button { color: rgba(227, 228, 232, 0.64); -gtk-icon-size: 26px; min-height: 56px; background: none; box-shadow: none; padding: 0; }
 .cl-tabs .cl-tab.cl-tab-on { color: #5D89EA; }
