@@ -108,6 +108,39 @@ def find_mention():
     return xs[len(xs) // 2], ys[len(ys) // 2]
 
 
+def last_page():
+    """Which page the app last said it showed: "content", "list" or None."""
+    out = vm(f"grep -a -E 'FL mark [0-9]+ (content-shown|list-shown|channel-shown)' {LOG} | tail -1")
+    if "list-shown" in out:
+        return "list"
+    if out.strip():
+        return "content"
+    return None
+
+
+def to_list(L):
+    """Back to the channel list, checked."""
+    for _ in range(3):
+        # No page mark yet means the app is on the list it started with.
+        if last_page() in ("list", None):
+            return
+        touch(f"tap {L['back'][0]} {L['back'][1]} 80")
+        time.sleep(1.8)
+
+
+def open_row(L, rx, ry):
+    """Opens a channel from the list, checked (one retry)."""
+    for _ in range(2):
+        before = vm(f"grep -a -c 'FL mark' {LOG}").strip()
+        touch(f"tap {rx} {ry} 80")
+        time.sleep(2.5)
+        if last_page() == "content":
+            return
+        # A tap eaten by a menu: close it and try again.
+        vm(f"{ENV}; wtype -k Escape")
+        time.sleep(1)
+
+
 def precheck():
     """The VM's touch service dies with every VM restart (its /tmp is wiped)."""
     if "prw" not in vm("ls -la /tmp/vm-touch.fifo 2>/dev/null"):
@@ -156,25 +189,23 @@ def run(label, layout):
     # open is a cached channel that is not the one on screen.
     x, y = L["dev_row"]
     rows = [L["gen_row"], L["dev_row"]]
-    for n, (rx, ry) in enumerate(rows):
-        if n:  # "back" only from inside a conversation
-            touch(f"tap {L['back'][0]} {L['back'][1]} 80")
-            time.sleep(2)
-        touch(f"tap {rx} {ry} 80")
-        time.sleep(3)
+    for rx, ry in rows:
+        to_list(L)
+        open_row(L, rx, ry)
     for i in range(6):
         step(f"back-{i}")
         touch(f"tap {L['back'][0]} {L['back'][1]} 80")
         time.sleep(2)
+        to_list(L)  # only acts if the tap was lost
         step(f"open-{i}")
         rx, ry = rows[i % 2]
         touch(f"tap {rx} {ry} 80")
         time.sleep(2.5)
+        if last_page() != "content":
+            open_row(L, rx, ry)
     step("opens-end")
-    touch(f"tap {L['back'][0]} {L['back'][1]} 80")
-    time.sleep(2)
-    touch(f"tap {x} {y} 80")
-    time.sleep(2.5)
+    to_list(L)
+    open_row(L, x, y)
 
     # Scrolling the conversation: swipes starting all over the feed, upward
     # and downward, including near the top (the 0.4.1 "1 in 4" report).
@@ -192,15 +223,13 @@ def run(label, layout):
 
     # Folding a category (0.5 list only).
     if L["fold"]:
-        touch(f"tap {L['back'][0]} {L['back'][1]} 80")
-        time.sleep(2)
+        to_list(L)
         for i in range(4):
             step(f"fold-{i}")
             touch(f"tap {L['fold'][0]} {L['fold'][1]} 80")
             time.sleep(1.5)
         step("folds-end")
-        touch(f"tap {x} {y} 80")
-        time.sleep(2.5)
+        open_row(L, x, y)
 
     # Typing: 100 characters as fast as wtype sends them, then Enter.
     text = "speed gate " + time.strftime("%H%M%S") + " the quick brown fox jumps over the lazy dog 0123456789 and again quick fox"
