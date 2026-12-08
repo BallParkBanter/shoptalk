@@ -7,7 +7,7 @@ with real touch input (uinput, scripts/vm-touch.py) and the app's frame log
 
 Needs: the VM running (ssh -p 2223), its touch service (vm-touch), the app installed
 there, and the fake server on 127.0.0.1:8070 (MM_IMAGE_BASE=10.0.2.2:8070).
-Writes speed/<label>.log (raw frame log) and speed/<label>.json, prints the table.
+Writes ~/build/shoptalk/speed/<label>.log (raw frame log) and <label>.json, prints the table.
 
 Budgets (phone 120 Hz, 8.3 ms a frame):
   tap to visible response < 100 ms   (finger lifted to the end of the first frame
@@ -416,7 +416,10 @@ def table(label, r):
 def main():
     label = sys.argv[1]
     layout = sys.argv[2] if len(sys.argv) > 2 else "v04"
-    out = os.path.join(os.path.dirname(__file__), "..", "speed")
+    # Results live outside the repo, so a gate run never makes the tree dirty
+    # (the release build refuses a dirty tree). Keep a run on purpose by
+    # copying its .json into speed/ and committing it.
+    out = os.path.expanduser(os.environ.get("SPEED_GATE_OUT", "~/build/shoptalk/speed"))
     os.makedirs(out, exist_ok=True)
     if len(sys.argv) > 3 and sys.argv[3] == "--regrade":
         raw = open(f"{out}/{label}.log").read()
