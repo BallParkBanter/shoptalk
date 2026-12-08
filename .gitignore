@@ -11,3 +11,5 @@
 /apks/
 /dist/
 /build/
+scripts/__pycache__/
+speed/*.log
