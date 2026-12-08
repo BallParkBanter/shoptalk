@@ -78,6 +78,8 @@ impl ComposerField {
         card.add_css_class("card");
         card.add_css_class("chat-container");
         card.append(&field);
+        // A tap anywhere on the field types into it (shoptalk #11).
+        super::touch_keyboard::tap_to_type(&card, &entry);
 
         let send = gtk::Button::builder()
             .icon_name(chat::COMPOSER_SEND_ICON)
