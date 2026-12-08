@@ -350,6 +350,13 @@ pub fn build(
         body.append(&attachment_card(&card, avatars, actions));
     }
 
+    // Pictures named by a link (shoptalk #9): a bare image URL, which the
+    // server sends as an `image` embed, and a Markdown image. The official
+    // apps show both inline; they used to be only a link, or only the alt text.
+    for url in inline_image_urls(post) {
+        body.append(&inline_image(post, &url, avatars));
+    }
+
     for file in post.files() {
         body.append(&attachment(file, avatars, state));
     }
@@ -1071,6 +1078,111 @@ fn link_image_size(width: i32, height: i32) -> (i32, i32) {
     let w = width.min(MAX_WIDTH);
     let h = (w as i64 * height as i64 / width as i64) as i32;
     (w, h.clamp(MAX_WIDTH / 4, MAX_WIDTH * 2 / 3))
+}
+
+/// The pictures a post names by URL and shows inline: each `image` embed, then
+/// each Markdown image `![alt](url)` in the text, once each, in that order.
+pub(super) fn inline_image_urls(post: &Post) -> Vec<String> {
+    let mut urls: Vec<String> = post
+        .embeds()
+        .iter()
+        .filter(|e| e.r#type == "image" && !e.url.is_empty())
+        .map(|e| e.url.clone())
+        .collect();
+    let text = post.message.as_str();
+    let mut rest = text;
+    while let Some(start) = rest.find("![") {
+        let after = &rest[start + 2..];
+        let Some(close) = after.find("](") else { break };
+        let tail = &after[close + 2..];
+        let end = tail.find([')', ' ', '\n']).unwrap_or(tail.len());
+        let url = tail[..end].trim();
+        if url.starts_with("http://") || url.starts_with("https://") {
+            if !urls.iter().any(|u| u == url) {
+                urls.push(url.to_string());
+            }
+        }
+        rest = &tail[end..];
+    }
+    urls
+}
+
+/// One picture named by a URL: through the server's image proxy, sized from
+/// the server's metadata (as the official app does), a tap opens the link.
+fn inline_image(post: &Post, url: &str, avatars: &Avatars) -> gtk::Widget {
+    let (w, h) = post
+        .metadata
+        .as_ref()
+        .and_then(|m| m.images.get(url))
+        .map(|i| (i.width, i.height))
+        .unwrap_or((0, 0));
+    let (width, height) = scaled_size(w, h);
+    let picture = gtk::Picture::builder()
+        .content_fit(gtk::ContentFit::Contain)
+        .halign(gtk::Align::Start)
+        .can_shrink(true)
+        .height_request(height)
+        .tooltip_text(url)
+        .build();
+    picture.add_css_class("attachment-image");
+    match avatars.link_image(url) {
+        Some(texture) => picture.set_paintable(Some(&texture)),
+        None => {
+            picture.set_paintable(Some(&gtk::gdk::Paintable::new_empty(width, height)));
+            picture.add_css_class("loading");
+        }
+    }
+    let sized = adw::Clamp::builder()
+        .maximum_size(width)
+        .tightening_threshold(width)
+        .halign(gtk::Align::Start)
+        .child(&picture)
+        .build();
+    let open = gtk::Button::builder()
+        .child(&sized)
+        .halign(gtk::Align::Start)
+        .build();
+    open.add_css_class("flat");
+    open.add_css_class("attachment-button");
+    let url = url.to_string();
+    open.connect_clicked(move |_| {
+        let _ =
+            gtk::gio::AppInfo::launch_default_for_uri(&url, None::<&gtk::gio::AppLaunchContext>);
+    });
+    open.upcast()
+}
+
+#[cfg(test)]
+mod inline_image_tests {
+    use super::*;
+
+    fn post(message: &str, embeds: serde_json::Value) -> Post {
+        serde_json::from_value(serde_json::json!({
+            "id": "p", "channel_id": "c", "user_id": "u", "message": message,
+            "metadata": {"embeds": embeds}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn image_embeds_and_markdown_images_are_shown_once_each() {
+        let p = post(
+            "Look ![sun](https://x.org/a.png) and ![](https://x.org/b.jpg \"t\") and [link](https://x.org/c)",
+            serde_json::json!([{"type": "image", "url": "https://x.org/a.png"},
+                               {"type": "opengraph", "url": "https://x.org/c"}]),
+        );
+        assert_eq!(
+            inline_image_urls(&p),
+            vec!["https://x.org/a.png", "https://x.org/b.jpg"]
+        );
+    }
+
+    #[test]
+    fn a_post_without_pictures_has_none() {
+        assert!(
+            inline_image_urls(&post("plain ![not a url](foo)", serde_json::json!([]))).is_empty()
+        );
+    }
 }
 
 /// The picture an Open Graph preview names, if it names one.

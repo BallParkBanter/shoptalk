@@ -239,26 +239,28 @@ impl FeedItem {
     }
 
     fn uses_resource(&self, key: &str) -> bool {
-        let matches = |post: &Post| {
-            if let Some(file_id) = key
-                .strip_prefix("file:")
-                .or_else(|| key.strip_prefix("preview:"))
-                .or_else(|| key.strip_prefix("video-head:"))
-            {
-                return post.file_ids.iter().any(|id| id == file_id)
-                    || post.files().iter().any(|file| file.id == file_id);
-            }
-            if let Some(url) = key.strip_prefix("link-image:") {
-                return post
-                    .embeds()
-                    .iter()
-                    .any(|embed| super::message::link_image_url(embed).as_deref() == Some(url));
-            }
-            if let Some(name) = key.strip_prefix("emoji:") {
-                return post.message.contains(&format!(":{name}:"));
-            }
-            false
-        };
+        let matches =
+            |post: &Post| {
+                if let Some(file_id) = key
+                    .strip_prefix("file:")
+                    .or_else(|| key.strip_prefix("preview:"))
+                    .or_else(|| key.strip_prefix("video-head:"))
+                {
+                    return post.file_ids.iter().any(|id| id == file_id)
+                        || post.files().iter().any(|file| file.id == file_id);
+                }
+                if let Some(url) = key.strip_prefix("link-image:") {
+                    return post.embeds().iter().any(|embed| {
+                        super::message::link_image_url(embed).as_deref() == Some(url)
+                    }) || super::message::inline_image_urls(post)
+                        .iter()
+                        .any(|u| u == url);
+                }
+                if let Some(name) = key.strip_prefix("emoji:") {
+                    return post.message.contains(&format!(":{name}:"));
+                }
+                false
+            };
         match self {
             FeedItem::Post { post, .. } => matches(post),
             FeedItem::System(posts) => posts.iter().any(matches),
