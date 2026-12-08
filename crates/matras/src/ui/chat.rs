@@ -1024,7 +1024,34 @@ impl ChatView {
 
         field.card.prepend(&edit_preview);
         composer.insert_action_group("composer", Some(&composer_actions));
-        composer.prepend(&options);
+        field.actions.prepend(&options);
+        // "!" sets the message priority, as in the Mattermost app (shoptalk #8).
+        let priority_menu = gtk::gio::Menu::new();
+        priority_menu.append(Some("Standard"), Some("composer.priority::standard"));
+        priority_menu.append(Some("Important"), Some("composer.priority::important"));
+        priority_menu.append(Some("Urgent"), Some("composer.priority::urgent"));
+        let priority_button = gtk::MenuButton::builder()
+            .icon_name("mm-alert-circle-symbolic")
+            .tooltip_text("Message priority")
+            .menu_model(&priority_menu)
+            .valign(gtk::Align::Center)
+            .build();
+        priority_button.add_css_class("flat");
+        priority_button.add_css_class("composer-tool");
+        field.tools.append(&priority_button);
+        priority_action.connect_state_notify({
+            let priority_button = priority_button.clone();
+            move |action| {
+                let value = action.state().and_then(|s| s.get::<String>());
+                priority_button.remove_css_class("accent");
+                priority_button.remove_css_class("error");
+                match value.as_deref() {
+                    Some("important") => priority_button.add_css_class("accent"),
+                    Some("urgent") => priority_button.add_css_class("error"),
+                    _ => {}
+                }
+            }
+        });
 
         let editing: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         let draft_before_edit: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
@@ -1474,7 +1501,9 @@ impl ChatView {
             .into_iter()
             .flat_map(|w| std::iter::successors(Some(w), |w| w.parent()))
             .find(|w| w.has_css_class("composer-row"))
-            .and_then(|row| row.first_child())
+            // The "+" leads the actions row under the field (shoptalk #8).
+            .and_then(|row| row.last_child())
+            .and_then(|actions| actions.first_child())
             .and_then(|w| w.downcast::<gtk::ToggleButton>().ok());
         if let Some(options) = options {
             options.set_active(true);
@@ -2214,11 +2243,8 @@ impl ChatView {
             .set_visible_child_name(if waiting { "loading" } else { "conversation" });
         let title = st.channel_title(&channel);
         // As the approved sheet writes it (shoptalk #2).
-        self.placeholder.set_label(&match channel.r#type {
-            mattermost_api::models::ChannelType::Open
-            | mattermost_api::models::ChannelType::Private => format!("Message #{title}"),
-            _ => format!("Message {title}"),
-        });
+        // As the Mattermost app writes it (shoptalk #8).
+        self.placeholder.set_label(&format!("Write to {title}"));
         self.title.set_text(&title);
         if *self.header_channel.borrow() != channel_id || self.header_icon.first_child().is_none() {
             while let Some(child) = self.header_icon.first_child() {

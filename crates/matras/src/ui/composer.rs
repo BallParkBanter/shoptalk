@@ -31,8 +31,14 @@ pub struct ComposerHooks {
 }
 
 pub struct ComposerField {
-    /// `[card][send]`; a pane may prepend its own buttons.
+    /// The whole panel, as the Mattermost app draws it (shoptalk #8): the
+    /// field across the top, the quick actions and Send under it.
     pub row: gtk::Box,
+    /// The quick-action row under the field: `[@][/][emoji] … [send]`. A pane
+    /// prepends its "+" and may add its own tools (the channel's "!").
+    pub actions: gtk::Box,
+    /// The @ / emoji group; a pane appends tools after them.
+    pub tools: gtk::Box,
     /// The raised card holding the field; a pane may prepend a quote.
     pub card: gtk::Box,
     pub entry: gtk::TextView,
@@ -70,7 +76,6 @@ impl ComposerField {
         frame.add_css_class("composer-input");
         let field = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         field.append(&frame);
-        field.append(&chat::composer_emoji_button(&entry, context));
         let card = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .hexpand(true)
@@ -81,22 +86,61 @@ impl ComposerField {
         // A tap anywhere on the field types into it (shoptalk #11).
         super::touch_keyboard::tap_to_type(&card, &entry);
 
-        let send = gtk::Button::builder()
-            .icon_name(chat::COMPOSER_SEND_ICON)
-            .tooltip_text(send_tooltip)
-            .valign(gtk::Align::End)
-            .build();
-        send.add_css_class("suggested-action");
-        send.add_css_class("circular");
-
-        // Round buttons standing apart from a raised card that holds the
-        // text, all floating over the end of the feed.
-        let row = gtk::Box::builder()
+        // The Mattermost app's quick actions (shoptalk #8): @ starts a
+        // mention, / a slash command (only in an empty field), the face opens
+        // the emoji table. Plain icons, no button backgrounds.
+        let tools = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
+            .spacing(4)
+            .build();
+        tools.add_css_class("composer-tools");
+        let at = tool_button("mm-at-symbolic", "Mention someone");
+        at.connect_clicked({
+            let entry = entry.clone();
+            move |_| type_into(&entry, "@", true)
+        });
+        let slash = tool_button("mm-slash-box-symbolic", "Slash command");
+        slash.connect_clicked({
+            let entry = entry.clone();
+            move |_| {
+                if entry.buffer().char_count() == 0 {
+                    type_into(&entry, "/", false);
+                }
+            }
+        });
+        let emoji = chat::composer_emoji_button(&entry, context);
+        emoji.add_css_class("composer-tool");
+        tools.append(&at);
+        tools.append(&slash);
+        tools.append(&emoji);
+
+        let send = gtk::Button::builder()
+            .icon_name("mm-send-symbolic")
+            .tooltip_text(send_tooltip)
+            .valign(gtk::Align::Center)
+            .halign(gtk::Align::End)
+            .hexpand(true)
+            .build();
+        send.add_css_class("mm-send");
+        send.add_css_class("empty");
+
+        let actions = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .build();
+        actions.add_css_class("composer-actions");
+        actions.append(&tools);
+        actions.append(&send);
+
+        // One raised panel across the bottom: the field on top, the actions
+        // under it, as in the Mattermost app.
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
             .build();
         row.add_css_class("composer-row");
+        row.add_css_class("mm-composer");
         row.append(&card);
-        row.append(&send);
+        row.append(&actions);
 
         // Uploaded files wait here until a message carries them.
         let attachments = gtk::Box::builder()
@@ -178,10 +222,32 @@ impl ComposerField {
 
         let restoring = Rc::new(RefCell::new(false));
         chat::picture_emoji_while_typing(&entry, context);
+        let follow = {
+            let send = send.clone();
+            let slash = slash.clone();
+            let attachments = attachments.clone();
+            move |buffer: &gtk::TextBuffer| {
+                // Send is muted until there is something to send; "/" only
+                // starts a command at the very beginning (shoptalk #8).
+                let has_text = !chat::composer_buffer_text(buffer).trim().is_empty();
+                if has_text || attachments.is_visible() {
+                    send.remove_css_class("empty");
+                } else {
+                    send.add_css_class("empty");
+                }
+                slash.set_sensitive(buffer.char_count() == 0);
+            }
+        };
+        attachments.connect_visible_notify({
+            let entry = entry.clone();
+            let follow = follow.clone();
+            move |_| follow(&entry.buffer())
+        });
         entry.buffer().connect_changed({
             let restoring = restoring.clone();
             let frame = frame.clone();
             move |buffer| {
+                follow(buffer);
                 frame.set_height_request(chat::composer_content_height(buffer.line_count()));
                 // Restoring a draft is not typing.
                 if !*restoring.borrow() {
@@ -192,6 +258,8 @@ impl ComposerField {
 
         ComposerField {
             row,
+            actions,
+            tools,
             card,
             entry,
             hint,
@@ -322,6 +390,36 @@ fn paste_files(on_files: Rc<Box<dyn Fn(Vec<PathBuf>)>>) -> gtk::EventControllerK
         glib::Propagation::Stop
     });
     paste
+}
+
+/// One of the quick actions under the field: a plain icon.
+fn tool_button(icon: &str, tooltip: &str) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .icon_name(icon)
+        .tooltip_text(tooltip)
+        .valign(gtk::Align::Center)
+        .build();
+    button.add_css_class("flat");
+    button.add_css_class("composer-tool");
+    button
+}
+
+/// Types `text` at the cursor and puts the cursor in the field, with the
+/// keyboard up on a phone. With `word`, a space goes first when the cursor
+/// sits right after a word, so "@" starts a new one.
+fn type_into(entry: &gtk::TextView, text: &str, word: bool) {
+    let buffer = entry.buffer();
+    let mut at = buffer.iter_at_mark(&buffer.get_insert());
+    let mut before = at.clone();
+    let after_word = word && before.backward_char() && !before.char().is_whitespace();
+    let insert = if after_word {
+        format!(" {text}")
+    } else {
+        text.to_string()
+    };
+    buffer.insert(&mut at, &insert);
+    entry.grab_focus();
+    super::touch_keyboard::osk_set_visible(true);
 }
 
 #[cfg(test)]
