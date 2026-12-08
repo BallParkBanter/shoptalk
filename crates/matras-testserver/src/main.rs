@@ -1066,6 +1066,11 @@ Mentions: @lena, @anton and @here, channel ~general, tag #release, emoji :tada: 
 Last line after a rule.";
     app.add_post(DEV, SARA, md, "");
     app.add_post(DEV, LENA, ":tada:", "");
+    // A long code block: the Mattermost app folds it to 4 lines (shoptalk #13).
+    let long: String = (1..=12)
+        .map(|n| format!("step {n}: check the build\n"))
+        .collect();
+    app.add_post(DEV, SARA, &format!("Full log:\n```text\n{long}```"), "");
 
     let base = std::env::var("MM_IMAGE_BASE")
         .or_else(|_| std::env::var("MM_TESTSERVER_ADDR"))
@@ -1111,6 +1116,15 @@ Last line after a rule.";
             }]
         });
     }
+}
+
+/// The slash command list (shoptalk #8): two built-ins and one custom one.
+async fn commands() -> Json<Value> {
+    Json(json!([
+        {"trigger": "away", "auto_complete": true, "auto_complete_desc": "Set your status to away", "auto_complete_hint": ""},
+        {"trigger": "shrug", "auto_complete": true, "auto_complete_desc": "Adds a shrug to your message", "auto_complete_hint": "[message]"},
+        {"trigger": "seerr", "auto_complete": true, "auto_complete_desc": "Request a movie or show", "auto_complete_hint": "[title]"}
+    ]))
 }
 
 /// Posts every few seconds so live updates are visible with one client open.
@@ -1201,6 +1215,7 @@ async fn main() {
 
     let api = Router::new()
         .route("/users/login", post(login))
+        .route("/teams/{team}/commands/autocomplete", get(commands))
         .route("/users/logout", post(empty_object))
         .route("/config/client", get(client_config))
         .route("/license/client", get(empty_object))

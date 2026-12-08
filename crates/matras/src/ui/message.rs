@@ -1932,27 +1932,69 @@ fn render_block(
         }
         crate::markdown::Block::Table { header, rows } => table(&header, &rows, actions),
         crate::markdown::Block::Code { text, language } => {
-            label.set_text(&text);
-            label.set_wrap(false);
-            label.add_css_class("message-code");
-            label.add_css_class("monospace");
-            let scroller = code_scroller(&label);
-            if language.trim().is_empty() {
-                return scroller.upcast();
+            // Long blocks fold to their first lines with "+N more lines",
+            // as the Mattermost app shows them (shoptalk #13); a tap unfolds.
+            let lines: Vec<&str> = text.lines().collect();
+            if lines.len() > CODE_FOLD_LINES + 1 {
+                let short = lines[..CODE_FOLD_LINES].join("\n");
+                let hidden = lines.len() - CODE_FOLD_LINES;
+                label.set_text(&short);
+                let block = render_code(&label, &language);
+                let more = gtk::Button::builder()
+                    .label(format!("+{hidden} more lines"))
+                    .halign(gtk::Align::Start)
+                    .build();
+                more.add_css_class("flat");
+                more.add_css_class("code-more");
+                more.connect_clicked({
+                    let label = label.clone();
+                    move |more| {
+                        if label.text().as_str() == text {
+                            label.set_text(&short);
+                            more.set_label(&format!("+{hidden} more lines"));
+                        } else {
+                            label.set_text(&text);
+                            more.set_label("Show less");
+                        }
+                    }
+                });
+                let column = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Vertical)
+                    .build();
+                column.append(&block);
+                column.append(&more);
+                return column.upcast();
             }
-            // The language named in the fence, in the block's top corner, as
-            // the official app labels it (shoptalk #13).
-            let tag = gtk::Label::builder()
-                .label(language.trim())
-                .halign(gtk::Align::End)
-                .valign(gtk::Align::Start)
-                .build();
-            tag.add_css_class("code-language");
-            let overlay = gtk::Overlay::builder().child(&scroller).build();
-            overlay.add_overlay(&tag);
-            overlay.upcast()
+            label.set_text(&text);
+            render_code(&label, &language)
         }
     }
+}
+
+/// How many lines of a long code block show before "+N more lines".
+const CODE_FOLD_LINES: usize = 4;
+
+/// A code block: the monospaced label in its scroller, with the fence's
+/// language in the top corner when it names one.
+fn render_code(label: &gtk::Label, language: &str) -> gtk::Widget {
+    label.set_wrap(false);
+    label.add_css_class("message-code");
+    label.add_css_class("monospace");
+    let scroller = code_scroller(label);
+    if language.trim().is_empty() {
+        return scroller.upcast();
+    }
+    // The language named in the fence, in the block's top corner, as
+    // the official app labels it (shoptalk #13).
+    let tag = gtk::Label::builder()
+        .label(language.trim())
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::Start)
+        .build();
+    tag.add_css_class("code-language");
+    let overlay = gtk::Overlay::builder().child(&scroller).build();
+    overlay.add_overlay(&tag);
+    overlay.upcast()
 }
 
 /// A Markdown table as a grid with ruled cells, the header apart and the

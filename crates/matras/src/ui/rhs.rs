@@ -248,7 +248,7 @@ impl RightPanel {
                 on_changed: Box::new(move |_| on_draft()),
             },
         );
-        field.hint.set_label("Reply…");
+        field.hint.set_label("Reply to this thread…");
         let thread_entry = field.entry.clone();
         let composer = field.row.clone();
         let restoring = field.restoring.clone();
@@ -1410,7 +1410,7 @@ mod panel_width_tests {
                     .downcast::<gtk::Label>()
                     .unwrap()
             };
-            assert_eq!(hint(&panel).label(), "Reply…");
+            assert_eq!(hint(&panel).label(), "Reply to this thread…");
             assert!(hint(&panel).is_visible());
             panel.set_composer_text("hi");
             assert!(!hint(&panel).is_visible());

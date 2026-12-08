@@ -327,36 +327,80 @@ banner.call-banner button {
 .chat-input-backdrop {
   /* Opaque: the list ends under it, and nothing may show through or
      around the round buttons (the sheet's composer sits on black). */
-  background-color: #000000;
+  background-color: transparent;
   background-image: none;
 }
-.composer-row {
-  margin: 0 10px 20px 10px;
-  border-spacing: 8px;
+/* shoptalk #8: the Mattermost app's composer. One raised panel across the
+   bottom with rounded top corners: the field on top, the quick actions and
+   a wide Send under it. */
+.composer-row.mm-composer {
+  margin: 0;
+  padding: 6px 8px 10px 8px;
+  border-spacing: 4px;
+  background-color: #191B1F;
+  border: 1px solid rgba(227, 228, 232, 0.16);
+  border-bottom: none;
+  border-radius: 12px 12px 0 0;
 }
 .chat-container,
 .scrolled-up .chat-container {
-  min-height: 42px;
-  border-radius: 21px;
-  background-color: rgba(41, 44, 51, 0.85);
+  min-height: 40px;
+  border-radius: 0;
+  background-color: transparent;
   background-image: none;
   box-shadow: none;
-  padding: 0 4px;
+  padding: 0;
 }
-.composer-row > button.circular {
-  min-width: 42px;
-  min-height: 42px;
-  box-shadow: none;
-  margin-bottom: 0;
+.mm-composer .message-input,
+.mm-composer .message-input text {
+  font-size: 16px;
+  background: transparent;
 }
-.composer-row > button.composer-options {
-  background-color: rgba(41, 44, 51, 0.85);
+.composer-actions {
+  min-height: 44px;
+}
+.composer-actions > button.composer-options {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: 18px;
+  background-color: rgba(227, 228, 232, 0.08);
   background-image: none;
+  box-shadow: none;
+  -gtk-icon-size: 20px;
+  margin-right: 6px;
+}
+.composer-tool,
+.composer-tool > button {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  color: rgba(227, 228, 232, 0.72);
+  -gtk-icon-size: 24px;
+}
+.composer-tool:disabled,
+.composer-tool:disabled > button {
+  color: rgba(227, 228, 232, 0.24);
+}
+.composer-tool.accent, .composer-tool.accent > button { color: #F5AB00; }
+.composer-tool.error, .composer-tool.error > button { color: #D24B4E; }
+/* Send: a wide rounded rectangle, muted until there is something to send. */
+button.mm-send {
+  min-width: 80px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 4px;
+  background: #1C58D9;
+  background-image: none;
+  box-shadow: none;
+  color: #FFFFFF;
   -gtk-icon-size: 20px;
 }
-.composer-row > button.suggested-action {
-  background: #1C58D9;
-  color: #FFFFFF;
+button.mm-send.empty {
+  background: rgba(28, 88, 217, 0.30);
+  color: rgba(255, 255, 255, 0.50);
 }
 .composer-placeholder {
   opacity: 0.8;
@@ -415,4 +459,11 @@ banner.call-banner button {
   border: 1px solid rgba(227, 228, 232, 0.16);
   color: #E3E4E8;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+}
+/* "+N more lines" under a folded code block (shoptalk #13). */
+.code-more {
+  color: #5D89EA;
+  font-size: 13px;
+  padding: 2px 4px;
+  min-height: 0;
 }

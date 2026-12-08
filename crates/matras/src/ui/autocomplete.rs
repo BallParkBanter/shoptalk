@@ -17,6 +17,8 @@ use adw::prelude::*;
 pub enum Query {
     Mention(String),
     Emoji(String),
+    /// A slash command at the very start of the message (shoptalk #8).
+    Slash(String),
 }
 
 /// One row of the popover, with everything it needs to draw itself: the list
@@ -310,6 +312,8 @@ fn token_at(text: &str, cursor: usize) -> Option<Query> {
     match token.next() {
         Some('@') => Some(Query::Mention(token.as_str().to_string())),
         Some(':') => Some(Query::Emoji(token.as_str().to_string())),
+        // Only the first word of the message is a command, as in Mattermost.
+        Some('/') if start == 0 => Some(Query::Slash(token.as_str().to_string())),
         _ => None,
     }
 }
@@ -329,6 +333,14 @@ mod tests {
         assert_eq!(typed("nice :sm"), Some(Query::Emoji("sm".into())));
         // The sigil alone is enough to ask: the answer is the full list.
         assert_eq!(typed("@"), Some(Query::Mention(String::new())));
+    }
+
+    #[test]
+    fn a_slash_command_only_starts_the_message() {
+        assert_eq!(typed("/"), Some(Query::Slash(String::new())));
+        assert_eq!(typed("/aw"), Some(Query::Slash("aw".into())));
+        assert_eq!(typed("see /usr"), None);
+        assert_eq!(typed("/away now"), None);
     }
 
     #[test]
