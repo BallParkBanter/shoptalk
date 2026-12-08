@@ -1566,6 +1566,42 @@ fn build_session_ui(
         group.add_action(&pop);
         right.widget.insert_action_group("navigation", Some(&group));
     }
+    // While a panel covers the conversation on a phone, the conversation page
+    // cannot be popped: the edge swipe and Escape went straight to the channel
+    // list past the thread (shoptalk #18). The panel's own back button closes
+    // it instead.
+    {
+        let sync = {
+            let (split, overlay, chat_page) = (
+                split.downgrade(),
+                overlay.downgrade(),
+                chat_page.downgrade(),
+            );
+            move || {
+                let (Some(split), Some(overlay), Some(page)) =
+                    (split.upgrade(), overlay.upgrade(), chat_page.upgrade())
+                else {
+                    return;
+                };
+                let covered = overlay.shows_sidebar() && overlay.is_collapsed();
+                let can_pop = !(covered && split.is_collapsed());
+                if page.can_pop() != can_pop {
+                    framelog::mark(if can_pop {
+                        "page-can-pop"
+                    } else {
+                        "page-pinned"
+                    });
+                    page.set_can_pop(can_pop);
+                }
+            }
+        };
+        let sync = Rc::new(sync);
+        let s = sync.clone();
+        overlay.connect_show_sidebar_notify(move |_| s());
+        let s = sync.clone();
+        overlay.connect_collapsed_notify(move |_| s());
+        split.connect_collapsed_notify(move |_| sync());
+    }
     // When a narrow window returns from a conversation to the channel list,
     // clear ListBox's retained selection. Otherwise selecting that same
     // conversation again does not emit row-selected, so it appears to need a

@@ -2540,15 +2540,51 @@ pub(super) fn build_composer_frame(entry: &gtk::TextView) -> (gtk::Frame, gtk::L
     // A vertical scrollbar adds its own minimum length to the scroller's
     // minimum height, which made the empty field twice a line tall. It only
     // appears once the text actually overflows; External still scrolls.
+    // The box is as tall as its text, up to six lines (shoptalk #20). GtkTextView
+    // leaves its top and bottom margins out of the height it asks for, so the
+    // scroller came up 12 px short and scrolled the first line half out of
+    // sight to keep the cursor in view. The text's real extent, margins and
+    // all, is measured here and given to the scroller as its height.
+    let fit = {
+        let scroller = scroller.downgrade();
+        let entry = entry.downgrade();
+        move || {
+            let (Some(scroller), Some(entry)) = (scroller.upgrade(), entry.upgrade()) else {
+                return;
+            };
+            let buffer = entry.buffer();
+            let (y, h) = entry.line_yrange(&buffer.end_iter());
+            let content = y + h + entry.top_margin() + entry.bottom_margin();
+            let want = content.clamp(COMPOSER_MIN_CONTENT_HEIGHT, COMPOSER_MAX_CONTENT_HEIGHT);
+            if scroller.min_content_height() != want {
+                super::touch_debug::log(&format!("composer height {want} (text {content})"));
+                scroller.set_min_content_height(want);
+            }
+            // Everything fits: nothing to scroll, the first line at the top.
+            if content <= COMPOSER_MAX_CONTENT_HEIGHT {
+                scroller.vadjustment().set_value(0.0);
+            }
+        }
+    };
+    let fit = std::rc::Rc::new(fit);
     scroller.vadjustment().connect_changed({
         let scroller = scroller.clone();
+        let fit = fit.clone();
         move |adjustment| {
+            fit();
             let overflows = adjustment.upper() > adjustment.page_size() + 1.0;
             scroller.set_vscrollbar_policy(if overflows {
                 gtk::PolicyType::Automatic
             } else {
                 gtk::PolicyType::External
             });
+        }
+    });
+    entry.buffer().connect_changed({
+        let fit = fit.clone();
+        move |_| {
+            let fit = fit.clone();
+            glib::idle_add_local_once(move || fit());
         }
     });
     let hint = gtk::Label::builder()
@@ -3044,6 +3080,8 @@ fn composer_options_button(menu: adaptive_menu::Menu) -> gtk::ToggleButton {
     button.add_css_class("flat");
     button.add_css_class("circular");
     button.add_css_class("composer-options");
+    // Leaves the focus, and the keyboard, with the field (shoptalk #21).
+    button.set_focus_on_click(false);
     button
 }
 

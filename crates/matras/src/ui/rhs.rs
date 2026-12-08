@@ -60,6 +60,7 @@ pub struct RightPanel {
     drawn: Cell<Option<u64>>,
     /// Whether the panel is laid over the conversation rather than beside it.
     overlaid: Cell<bool>,
+    back: gtk::Button,
     title: gtk::Label,
     subtitle: gtk::Label,
     stack: gtk::Stack,
@@ -136,7 +137,26 @@ impl RightPanel {
             .tooltip_text("Close Panel")
             .build();
         close.add_css_class("flat");
-        close.connect_clicked(move |_| on_close());
+        let on_close = Rc::new(on_close);
+        close.connect_clicked({
+            let on_close = on_close.clone();
+            move |_| on_close()
+        });
+        // On a phone the panel covers the conversation, and back closes it,
+        // back to the channel (shoptalk #18). The conversation page cannot
+        // pop while it is open, so the split view's own back arrow and its
+        // swipe-back are off; this is the way out.
+        let back = gtk::Button::builder()
+            .icon_name("go-previous-symbolic")
+            .tooltip_text("Back")
+            .visible(false)
+            .build();
+        back.add_css_class("flat");
+        back.add_css_class("panel-back");
+        back.connect_clicked(move |_| {
+            super::touch_debug::log("thread back button");
+            on_close()
+        });
 
         let header = adw::HeaderBar::builder()
             .title_widget(&title_box)
@@ -161,6 +181,7 @@ impl RightPanel {
             }
         });
 
+        header.pack_start(&back);
         header.pack_end(&close);
         header.pack_end(&follow);
 
@@ -354,6 +375,7 @@ impl RightPanel {
             on_jump: Rc::new(on_jump),
             close,
             overlaid: Cell::new(true),
+            back,
         })
     }
 
@@ -370,6 +392,8 @@ impl RightPanel {
         self.showing_thread.borrow_mut().take();
         self.close
             .set_visible(explicit_close_visible(&mode, self.overlaid.get()));
+        self.back
+            .set_visible(self.overlaid.get() && mode != PanelMode::Hidden);
         *self.mode.borrow_mut() = mode;
     }
 
@@ -377,6 +401,8 @@ impl RightPanel {
         self.overlaid.set(overlaid);
         self.close
             .set_visible(explicit_close_visible(&self.mode.borrow(), overlaid));
+        self.back
+            .set_visible(overlaid && *self.mode.borrow() != PanelMode::Hidden);
     }
 
     pub fn overlaid(&self) -> bool {
