@@ -474,6 +474,10 @@ fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
     {
         let adjustment = scroller.vadjustment();
         messages.connect_items_changed(move |model, position, removed, added| {
+            super::framelog::mark(&format!(
+                "feed-items-changed:{position}:-{removed}:+{added}:of{}",
+                model.n_items()
+            ));
             if scroll_trace_enabled() {
                 tracing::info!(
                     target: "matras::scroll",
