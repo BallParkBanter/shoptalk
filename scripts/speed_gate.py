@@ -41,10 +41,12 @@ DEV = "ccccccccccccccccccccccdeve"
 
 # Where things are on screen (VM touch coordinates, 450 x 1000), per list layout.
 LAYOUTS = {
-    "v04": {"dev_row": (150, 217), "gen_row": (150, 295), "back": (33, 68), "field": (200, 880),
+    # Rows as the fake server's channels sit (Favorites, Site crew, Channels,
+    # Apps, DMs since shoptalk #14).
+    "v04": {"dev_row": (150, 217), "gen_row": (150, 527), "back": (33, 68), "field": (200, 880),
             "fold": None},
-    "v05": {"dev_row": (150, 0), "gen_row": (150, 0), "back": (33, 68), "field": (200, 880),
-            "fold": (120, 0)},
+    "v05": {"dev_row": (150, 379), "gen_row": (150, 684), "back": (33, 68), "field": (200, 880),
+            "fold": (120, 590)},
 }
 
 BUDGET = {"tap_ms": 100, "open_ms": 150, "frame_ms": 16.7, "start_ms": 1000}
@@ -165,9 +167,12 @@ def run(label, layout):
     # Typing: 100 characters as fast as wtype sends them, then Enter.
     text = "speed gate " + time.strftime("%H%M%S") + " the quick brown fox jumps over the lazy dog 0123456789 and again quick fox"
     text = text[:100]
-    step("type")
+    # The tap that opens the keyboard (the window shrinks for it) is its own
+    # step; "type" is only the keystrokes.
+    step("keyboard")
     touch(f"tap {L['field'][0]} {L['field'][1]} 80")
     time.sleep(1.5)
+    step("type")
     vm(f"{ENV}; wtype '{text}'; sleep 0.5; wtype -k Return")
     time.sleep(2.5)
     step("type-end")
@@ -322,12 +327,20 @@ def grade(raw, text, got, layout):
                           "app_over_16_7": sum(1 for v in app if v > 16.7)})
     out["folds"] = folds
 
+    k = window(steps, "keyboard")
+    if k:
+        fr = frames_in(*k)
+        app = frames_in(*k, 3)
+        out["keyboard"] = {"worst_work_ms": max(fr) if fr else 0, "worst_app_ms": max(app) if app else 0,
+                           "over_16_7": sum(1 for v in fr if v > 16.7)}
     w = window(steps, "type")
     if w:
         fr = frames_in(*w)
         keys = sum(1 for k, t in inputs if k == "key" and w[0] <= t < w[1])
+        app = frames_in(*w, 3)
         out["typing"] = {"typed": len(text), "keys_seen": keys, "server_got_same": got == text,
                          "worst_work_ms": max(fr) if fr else 0,
+                         "worst_app_ms": max(app) if app else 0,
                          "over_16_7": sum(1 for v in fr if v > 16.7)}
     return out
 
@@ -381,10 +394,16 @@ def table(label, r):
     t = r.get("typing")
     if t:
         rows.append(("Typing 100 characters: none dropped", "server got all",
-                     f"{'all' if t['server_got_same'] else 'MISMATCH'}, {t['keys_seen']} keys seen",
+                     "all 100 arrived" if t['server_got_same'] else "MISMATCH",
                      "PASS" if t["server_got_same"] else "FAIL"))
         rows.append(("Typing frames (work per frame)", "none > 16.7 ms",
-                     f"worst {t['worst_work_ms']:.1f} ms, {t['over_16_7']} over", ok(t["worst_work_ms"], 16.7)))
+                     f"worst {t['worst_work_ms']:.1f} ms (app {t.get('worst_app_ms', 0):.1f}), {t['over_16_7']} over",
+                     ok(t["worst_work_ms"], 16.7)))
+    kb = r.get("keyboard")
+    if kb:
+        rows.append(("Keyboard opening (window shrinks)", "none > 16.7 ms",
+                     f"worst {kb['worst_work_ms']:.1f} ms (app {kb['worst_app_ms']:.1f}), {kb['over_16_7']} over",
+                     ok(kb["worst_work_ms"], 16.7)))
     w = max(len(x[0]) for x in rows)
     print(f"\nSpeed gate: {label}")
     print(f"{'What':<{w}} | {'Budget':<15} | {'Measured':<34} | Result")

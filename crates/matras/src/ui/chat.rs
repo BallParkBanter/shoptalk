@@ -418,6 +418,14 @@ fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
             let built = std::time::Instant::now();
             let child = render_item(&item, &context);
             super::bench::row_built(built.elapsed());
+            // A row slow enough to show up in a frame, named (shoptalk #16).
+            if super::framelog::enabled() && built.elapsed().as_micros() > 4000 {
+                super::framelog::mark(&format!(
+                    "slow-row:{}us:{}",
+                    built.elapsed().as_micros(),
+                    post_id.as_deref().unwrap_or("-")
+                ));
+            }
             child.set_hexpand(true);
             if let Some(post_id) = post_id {
                 visible_posts
