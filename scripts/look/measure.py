@@ -36,12 +36,36 @@ def over_black(rgba):
     return (round(r * a), round(g * a), round(b * a))
 
 
-GREEN = (41, 214, 148)
-CHIP = over_black((237, 248, 244, 0.12))
-GLASS = over_black((40, 46, 44, 0.85))
-COMPOSER = over_black((40, 46, 44, 0.9))
-BUBBLE = (30, 35, 34)
+# Mattermost palette (shoptalk #6, option B; sources in the #6 comment 1193).
+ACCENT = (28, 88, 217)        # #1C58D9 buttons, send, selected chip
+MARIGOLD = (255, 188, 31)     # #FFBC1F the one channel tile
+BADGE = (74, 124, 232)        # #4A7CE8 counts
+DENIM = (30, 50, 92)          # #1E325C your own bubbles
+CHIP = over_black((227, 228, 232, 0.12))
+GLASS = over_black((41, 44, 51, 0.85))
+COMPOSER = GLASS
+BUBBLE = (36, 39, 45)         # #24272D other people's bubbles
+TILES = (MARIGOLD, (91, 141, 239), (187, 107, 217), (210, 75, 78), (41, 166, 214), (242, 153, 74), (85, 85, 85))
 results = []
+
+
+def colour(name, region, want, tol=14):
+    """The colour inside `region` closest to `want` (median of its pixels), within `tol`."""
+    b = bbox(region, want, tol)
+    if b is None:
+        check_c(name, None, want)
+        return
+    x0, y0, x1, y1 = [int(v * S) for v in b]
+    pts = [px[x, y] for y in range(y0, y1) for x in range(x0, x1) if near(px[x, y], want, tol)]
+    med = tuple(sorted(c[i] for c in pts)[len(pts) // 2] for i in range(3))
+    check_c(name, med, want)
+
+
+def check_c(name, got, want):
+    ok = got is not None and all(abs(a - b) <= 6 for a, b in zip(got, want))
+    results.append(ok)
+    hx = lambda c: "#%02X%02X%02X" % c
+    print(f"{'PASS' if ok else 'FAIL'}  {name:42s} palette {hx(want)}  measured {'-' if got is None else hx(got)}")
 
 
 def check(name, got, want, tol=1.5):
@@ -60,14 +84,14 @@ def size(b, axis):
 # screen, measured from the composer and search bar (both 15.5 px above the screen edge).
 BOTTOM = 784.5
 if kind == "list":
-    nb = bbox((280, 30, 360, 90), GREEN)
+    nb = bbox((280, 30, 360, 90), ACCENT)
     check("+ button width", size(nb, "w"), 40)
     check("+ button height", size(nb, "h"), 40)
     check("+ button right margin", None if nb is None else 360 - nb[2], 14)
-    chip = bbox((0, 85, 110, 135), GREEN)
+    chip = bbox((0, 85, 110, 135), ACCENT)
     check("selected chip (All) height", size(chip, "h"), 29, 2.5)
     check("chips left margin", None if chip is None else chip[0], 14)
-    tile = bbox((0, 140, 100, 210), GREEN)
+    tile = bbox((0, 140, 100, 210), MARIGOLD)
     check("channel tile width", size(tile, "w"), 44)
     check("channel tile height", size(tile, "h"), 44)
     check("row left margin (tile x)", None if tile is None else tile[0], 14)
@@ -82,14 +106,19 @@ if kind == "list":
     check("menu button width", size(mb, "w"), 46)
     check("menu button height", size(mb, "h"), 46)
     check("menu button right margin", None if mb is None else 360 - mb[2], 14)
+    colour("+ button colour", (280, 30, 360, 90), ACCENT)
+    colour("selected chip colour", (0, 85, 110, 135), ACCENT)
+    colour("Development tile colour (Marigold)", (0, 140, 100, 210), MARIGOLD)
+    colour("count badge colour", (300, 160, 360, 210), BADGE)
+    colour("search bar glass", (0, 680, 300, 800), GLASS, 4)
 elif kind == "chat":
     tile = None
-    for colour in (GREEN, (91, 141, 239), (187, 107, 217), (229, 83, 75), (41, 166, 214), (242, 153, 74), (85, 85, 85)):
-        tile = tile or bbox((40, 30, 140, 80), colour, 12)
+    for c in TILES:
+        tile = tile or bbox((40, 30, 140, 80), c, 12)
     check("header tile width", size(tile, "w"), 32)
     check("header tile height", size(tile, "h"), 32)
     rb = bbox((260, 30, 360, 80), CHIP, 10)
-    send = bbox((290, 700, 360, 800), GREEN)
+    send = bbox((290, 700, 360, 800), ACCENT)
     check("send button width", size(send, "w"), 42)
     check("send button height", size(send, "h"), 42)
     check("send button right margin", None if send is None else 360 - send[2], 10)
@@ -101,7 +130,11 @@ elif kind == "chat":
     check("field height", size(field, "h"), 42)
     bub = bbox((40, 120, 340, 260), BUBBLE, 4)
     check("first bubble left (12+32+8)", None if bub is None else bub[0], 52)
-    mine = bbox((150, 100, 360, 690), GREEN, 10)
+    colour("send button colour", (290, 700, 360, 800), ACCENT)
+    colour("other people's bubble colour", (40, 120, 340, 260), BUBBLE, 4)
+    colour("composer field glass", (60, 700, 300, 800), COMPOSER, 4)
+    colour("own bubble colour (Denim)", (150, 100, 360, 690), DENIM, 6)
+    mine = bbox((150, 100, 360, 690), DENIM, 6)
     if mine and size(mine, "w") > 40:
         check("own bubble right margin", 360 - mine[2], 12)
 print(f"{sum(results)}/{len(results)} pass")
