@@ -1053,7 +1053,7 @@ fn seed_images(app: &App) {
 fn seed_markdown(app: &App) {
     let md = "## Build report\n\
 **Bold**, *italic*, ~~struck~~, `inline code` and a [link](https://example.org/docs).\n\
-Mentions: @lena and @here, channel ~general, tag #release, emoji :tada: :thumbsup:\n\n\
+Mentions: @lena, @anton and @here, channel ~general, tag #release, emoji :tada: :thumbsup:\n\n\
 ### Steps\n\
 1. Pull the branch\n\
 2. Run the tests\n   - unit\n   - replay\n\
@@ -1072,7 +1072,25 @@ Last line after a rule.";
         .unwrap_or_else(|_| "127.0.0.1:8065".to_string());
     let p = app.add_post(DEV, MIKK, "", "");
     let id = p["id"].clone();
+    // The shape Bo's Seerr posts have: title, emoji line, two long fields, a poster.
+    let p2 = app.add_post(DEV, MIKK, "", "");
+    let id2 = p2["id"].clone();
     let mut db = app.db.lock().unwrap();
+    if let Some(post) = db.posts.iter_mut().find(|x| x.v["id"] == id2) {
+        post.v["props"] = json!({
+            "from_bot": "true",
+            "attachments": [{
+                "color": "#9B5DE5",
+                "title": "Made-up Sequel (2026)",
+                "text": ":white_check_mark: Approved: \"Made-up Sequel (2026)\"",
+                "fields": [
+                    {"title": "Requested By:", "value": "BrayFam", "short": false},
+                    {"title": "Status:", "value": "Processing", "short": false}
+                ],
+                "thumb_url": format!("http://{base}/static/poster.jpg")
+            }]
+        });
+    }
     if let Some(post) = db.posts.iter_mut().find(|x| x.v["id"] == id) {
         post.v["props"] = json!({
             "from_bot": "true",
