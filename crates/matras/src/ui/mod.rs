@@ -41,6 +41,7 @@ mod sidebar;
 pub mod sso;
 mod storage;
 mod switcher;
+mod touch_debug;
 mod touch_keyboard;
 
 use std::cell::RefCell;
@@ -817,6 +818,7 @@ pub fn build_window(app: &adw::Application) {
     // Closing uses the same close-request path as the titlebar button; Ctrl+Q
     // remains the separate application-wide quit action.
     framelog::attach(&window);
+    touch_debug::attach(&window);
     shortcuts::install_window_close_shortcut(app, &window);
     shortcuts::install_help_overlay(app, &window);
 
@@ -1540,10 +1542,30 @@ fn build_session_ui(
         .min_sidebar_width(220.0)
         .max_sidebar_width(360.0)
         .sidebar_width_fraction(0.24)
-        // When collapsed these behave like a navigation stack, and the page a
-        // chat app should land on is the conversation — not the sidebar.
-        .show_content(true)
+        // When collapsed these behave like a navigation stack. Launch opens no
+        // channel (issue #7), so a phone lands on the channel list, not on an
+        // empty "No Channel Selected" page (shoptalk #17). A channel opened at
+        // startup (a notification, a shortcut) pushes the conversation.
+        .show_content(false)
         .build();
+    // The thread panel's header sits inside the conversation page, so on a
+    // phone its back arrow is the split view's own and went straight to the
+    // channel list, leaving the thread open behind it (shoptalk #18). The
+    // panel answers "navigation.pop" itself: back from a thread is back to
+    // the channel. This group is nearer the button than the split view's.
+    {
+        let group = gtk::gio::SimpleActionGroup::new();
+        let pop = gtk::gio::SimpleAction::new("pop", None);
+        pop.connect_activate({
+            let tx = tx.clone();
+            move |_, _| {
+                framelog::mark("thread-back");
+                let _ = tx.send_blocking(Action::CloseRightPanel);
+            }
+        });
+        group.add_action(&pop);
+        right.widget.insert_action_group("navigation", Some(&group));
+    }
     // When a narrow window returns from a conversation to the channel list,
     // clear ListBox's retained selection. Otherwise selecting that same
     // conversation again does not emit row-selected, so it appears to need a
@@ -1578,7 +1600,7 @@ fn build_session_ui(
             if should_close_inbox_on_return(
                 collapsed,
                 showing_content,
-                right.mode() == PanelMode::Inbox,
+                right.mode() != PanelMode::Hidden,
             ) {
                 let _ = tx.send_blocking(Action::CloseRightPanel);
             }

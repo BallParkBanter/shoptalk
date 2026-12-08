@@ -811,12 +811,15 @@ fn submitted_search_terms(input: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.to_string())
 }
 
+/// Back on the channel list of a phone, a panel laid over the conversation
+/// (the inbox, or a thread: shoptalk #18) is closed, so the next channel
+/// opened shows that channel and not the panel left behind.
 pub(crate) fn should_close_inbox_on_return(
     collapsed: bool,
     showing_content: bool,
-    inbox_open: bool,
+    panel_open: bool,
 ) -> bool {
-    collapsed && !showing_content && inbox_open
+    collapsed && !showing_content && panel_open
 }
 
 /// The status dot drawn over your own avatar.

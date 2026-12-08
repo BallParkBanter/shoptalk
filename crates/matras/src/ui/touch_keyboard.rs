@@ -19,6 +19,7 @@ use gtk::{gdk, gio, glib};
 
 /// Asks the on-screen keyboard to show (or hide), on a device with a touch screen.
 pub fn osk_set_visible(visible: bool) {
+    super::touch_debug::log(&format!("osk visible={visible}"));
     if !super::has_touchscreen() {
         return;
     }
@@ -56,6 +57,7 @@ pub fn tap_to_type(area: &impl IsA<gtk::Widget>, text: &gtk::TextView) {
                 hit.is::<gtk::Button>() || hit.ancestor(gtk::Button::static_type()).is_some()
             });
         if on_button {
+            super::touch_debug::log("tap-to-type: on a button, left alone");
             return;
         }
         // Keyboard really up: the window is short (about 546 of 753 px on the phone). Focus
@@ -65,6 +67,7 @@ pub fn tap_to_type(area: &impl IsA<gtk::Widget>, text: &gtk::TextView) {
             .and_downcast::<gtk::Window>()
             .is_some_and(|w| w.height() > 0 && w.height() < 640);
         if view.has_focus() && short {
+            super::touch_debug::log("tap-to-type: focused and keyboard up, tap goes to the text");
             return;
         }
         let touch = gesture
@@ -73,12 +76,22 @@ pub fn tap_to_type(area: &impl IsA<gtk::Widget>, text: &gtk::TextView) {
         if !touch && view.has_focus() {
             return;
         }
+        super::touch_debug::log(&format!(
+            "tap-to-type: taking it (touch={touch} focused={} window_h={} mapped={} sensitive={} can_focus={} focusable={})",
+            view.has_focus(),
+            view.root().and_downcast::<gtk::Window>().map(|w| w.height()).unwrap_or(-1),
+            view.is_mapped(),
+            view.is_sensitive(),
+            view.can_focus(),
+            view.is_focusable(),
+        ));
         if touch {
             // The keyboard starts its slide at once, in parallel with the focus move.
             gesture.set_state(gtk::EventSequenceState::Claimed);
             osk_set_visible(true);
         }
-        view.grab_focus();
+        let grabbed = view.grab_focus();
+        super::touch_debug::log(&format!("tap-to-type: grab_focus={grabbed} has_focus={}", view.has_focus()));
         // At the end of the text, where people continue typing.
         let buffer = view.buffer();
         if !touch || buffer.char_count() == 0 {

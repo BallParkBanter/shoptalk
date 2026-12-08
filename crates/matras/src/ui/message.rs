@@ -36,8 +36,13 @@ fn is_click(from: (f64, f64), to: (f64, f64)) -> bool {
     (from.0 - to.0).hypot(from.1 - to.1) < CLICK_DRAG_THRESHOLD
 }
 
-fn row_tap_opens_thread(_is_android: bool) -> bool {
-    true
+/// Whether a tap on a message opens its thread. Not a finger tap (shoptalk
+/// #18): on a phone a tap lands on a message all the time on the way to
+/// scrolling or reading, and Mattermost's own apps open a thread only from
+/// its reply count or the long-press menu's "Reply". A mouse click still
+/// opens it, as upstream does on the desktop.
+fn row_tap_opens_thread(is_touch: bool) -> bool {
+    !is_touch
 }
 
 fn message_text_is_selectable(is_android: bool) -> bool {
@@ -75,7 +80,7 @@ mod click_tests {
 
     #[test]
     fn touch_clients_keep_row_swipes_for_the_scroller() {
-        assert!(row_tap_opens_thread(true));
+        assert!(!row_tap_opens_thread(true));
         assert!(row_tap_opens_thread(false));
         assert!(!message_text_is_selectable(true));
         assert!(message_text_is_selectable(false));
@@ -680,8 +685,11 @@ pub fn build(
             let press_at = press_at.clone();
             let over_button = over_button.clone();
             let menu_opened = menu_opened.clone();
-            move |_, presses, x, y| {
-                if over_button.get()
+            move |gesture, presses, x, y| {
+                // A touch has an event sequence; a mouse click does not.
+                let is_touch = cfg!(target_os = "android") || gesture.current_sequence().is_some();
+                if !row_tap_opens_thread(is_touch)
+                    || over_button.get()
                     || menu_opened.get()
                     || presses > 1
                     || !allow_thread
@@ -845,7 +853,14 @@ pub fn build(
             ensure();
         });
         row.add_controller(focus);
-        attach_post_context_menu(&row, post, actions, mine, &menu_opened);
+        attach_post_context_menu(
+            &row,
+            post,
+            actions,
+            mine,
+            options.show_thread_footer,
+            &menu_opened,
+        );
         row.append(&overlay);
     }
     if let Some(receipt) = receipt {
@@ -881,6 +896,7 @@ fn attach_post_context_menu(
     post: &Post,
     actions: &MessageActions,
     mine: bool,
+    offer_reply: bool,
     menu_opened: &Rc<Cell<bool>>,
 ) {
     let built: Rc<std::cell::RefCell<Option<gtk::PopoverMenu>>> = Rc::default();
@@ -890,7 +906,7 @@ fn attach_post_context_menu(
         move |row: &gtk::Widget, x: f64, y: f64| {
             let mut slot = built.borrow_mut();
             let popover = slot.get_or_insert_with(|| {
-                let (menu, group) = post_menu(&post, &actions, mine);
+                let (menu, group) = post_menu(&post, &actions, mine, offer_reply);
                 row.insert_action_group("post", Some(&group));
                 let popover = gtk::PopoverMenu::from_model(Some(&menu));
                 popover.set_parent(row);
@@ -2748,7 +2764,7 @@ fn overflow_menu(post: &Post, actions: &MessageActions, mine: bool) -> gtk::Widg
             if button.menu_model().is_some() {
                 return;
             }
-            let (menu, group) = post_menu(&post, &actions, mine);
+            let (menu, group) = post_menu(&post, &actions, mine, false);
             button.insert_action_group("post", Some(&group));
             button.set_menu_model(Some(&menu));
         }
@@ -2761,9 +2777,24 @@ fn post_menu(
     post: &Post,
     actions: &MessageActions,
     mine: bool,
+    offer_reply: bool,
 ) -> (gtk::gio::Menu, gtk::gio::SimpleActionGroup) {
     let menu = gtk::gio::Menu::new();
     let group = gtk::gio::SimpleActionGroup::new();
+
+    // First in the menu, as in Mattermost's mobile app: with a finger, this
+    // and the reply count are the way into a thread (a plain tap is not).
+    // The hover bar has its own reply button, so its "…" menu leaves it out.
+    if offer_reply {
+        let item = gtk::gio::SimpleAction::new("reply", None);
+        item.connect_activate({
+            let open_thread = actions.open_thread.clone();
+            let root = post.thread_root().to_string();
+            move |_, _| open_thread(root.clone())
+        });
+        group.add_action(&item);
+        menu.append(Some("Reply"), Some("post.reply"));
+    }
 
     let mut entries: Vec<(&str, &str, PostAction)> = vec![
         ("Copy Text", "copy-text", PostAction::CopyText),
