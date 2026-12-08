@@ -606,6 +606,54 @@ async fn statuses(Json(ids): Json<Vec<String>>) -> Json<Value> {
 
 /// A flat colour per user, so "the right avatar for the right person" is
 /// verifiable at a glance.
+/// A picture to show for a fake file or link: a sky-blue field with a sun, `w` x `h`, as JPEG.
+/// Different files get different hues, so a picture that shows the wrong file is visible.
+fn picture(w: u32, h: u32, hue: u8) -> Vec<u8> {
+    let mut img = image::RgbImage::new(w, h);
+    let (cx, cy, r) = (w as i64 / 2, h as i64 / 2, (w.min(h) / 3) as i64);
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        let (dx, dy) = (x as i64 - cx, y as i64 - cy);
+        *px = if dx * dx + dy * dy < r * r {
+            image::Rgb([255, 190, 30])
+        } else {
+            image::Rgb([hue, 120, 200 - (y * 80 / h) as u8])
+        };
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+    out.into_inner()
+}
+
+fn jpeg(bytes: Vec<u8>) -> Response {
+    ([(header::CONTENT_TYPE, "image/jpeg")], bytes).into_response()
+}
+
+/// The fake image files (`fimg...` ids from `seed_images`): full, preview (as the server makes
+/// it, at most 1920 wide) and thumbnail (120 high).
+fn file_size(file_id: &str) -> (u32, u32, u8) {
+    match file_id.chars().last() {
+        Some('2') => (600, 900, 90),
+        Some('3') => (1600, 900, 160),
+        _ => (800, 600, 40),
+    }
+}
+async fn file_bytes(Path(file_id): Path<String>) -> Response {
+    let (w, h, hue) = file_size(&file_id);
+    jpeg(picture(w, h, hue))
+}
+async fn file_preview(Path(file_id): Path<String>) -> Response {
+    let (w, h, hue) = file_size(&file_id);
+    jpeg(picture(w, h, hue))
+}
+async fn file_thumbnail(Path(file_id): Path<String>) -> Response {
+    let (w, h, hue) = file_size(&file_id);
+    jpeg(picture(w * 120 / h, 120, hue))
+}
+/// The server's image proxy (`/api/v4/image?url=`), used for link pictures.
+async fn proxied_image() -> Response {
+    jpeg(picture(640, 360, 200))
+}
+
 async fn user_image(Path(user_id): Path<String>) -> Response {
     let rgb = match user_id.as_str() {
         LENA => [0xE8, 0x6A, 0x33],
@@ -870,6 +918,9 @@ fn seed(app: &App) -> String {
         }
     }
 
+    seed_images(app);
+    seed_markdown(app);
+
     let root = app.add_post(
         DEV,
         SARA,
@@ -931,6 +982,135 @@ fn seed(app: &App) -> String {
         apply_reaction(app, &root_id, &reaction, true);
     }
     root_id
+}
+
+/// Posts that carry pictures, the ways Mattermost sends them (shoptalk #9): attached image
+/// files (one, and two in one post), a bare image link (an `image` embed), a link with an
+/// Open Graph picture, and a Markdown image.
+fn seed_images(app: &App) {
+    // The host the client reaches this server by (MM_IMAGE_BASE, e.g. 10.0.2.2:8070 from the
+    // Nura VM copy), for picture URLs written into posts.
+    let base = std::env::var("MM_IMAGE_BASE")
+        .or_else(|_| std::env::var("MM_TESTSERVER_ADDR"))
+        .unwrap_or_else(|_| "127.0.0.1:8065".to_string());
+    let file = |id: &str, name: &str| {
+        let (w, h, _) = file_size(id);
+        json!({"id": id, "user_id": LENA, "name": name, "extension": "jpg", "mime_type": "image/jpeg",
+               "size": 120000, "width": w, "height": h, "has_preview_image": true})
+    };
+    let set = |post: &Value, metadata: Value, file_ids: Vec<&str>| {
+        let id = post["id"].clone();
+        let mut db = app.db.lock().unwrap();
+        if let Some(p) = db.posts.iter_mut().find(|p| p.v["id"] == id) {
+            p.v["metadata"] = metadata;
+            p.v["file_ids"] = json!(file_ids);
+        }
+    };
+    let p = app.add_post(DEV, LENA, "Photo from the site this morning", "");
+    set(
+        &p,
+        json!({"files": [file("fimg00000000000000000001", "site.jpg")]}),
+        vec!["fimg00000000000000000001"],
+    );
+    let p = app.add_post(DEV, MIKK, "Two more", "");
+    set(
+        &p,
+        json!({"files": [file("fimg00000000000000000002", "tall.jpg"), file("fimg00000000000000000003", "wide.jpg")]}),
+        vec!["fimg00000000000000000002", "fimg00000000000000000003"],
+    );
+    let url = format!("http://{base}/static/sun.jpg");
+    let p = app.add_post(DEV, SARA, &url, "");
+    set(
+        &p,
+        json!({"embeds": [{"type": "image", "url": url}],
+                   "images": {url.clone(): {"width": 640, "height": 360, "format": "jpeg", "frame_count": 0}}}),
+        vec![],
+    );
+    let link = "https://example.org/articles/site-report";
+    let p = app.add_post(DEV, LENA, &format!("Report with a picture: {link}"), "");
+    set(
+        &p,
+        json!({"embeds": [{"type": "opengraph", "url": link, "data": {
+        "type": "article", "url": link, "title": "Site report, week 49", "description": "Pour done, framing starts Monday.",
+        "site_name": "Example", "images": [{"url": format!("http://{base}/static/report.jpg"), "width": 640, "height": 360}]}}]}),
+        vec![],
+    );
+    let p = app.add_post(
+        DEV,
+        MIKK,
+        &format!("Inline: ![sun]({url}) and text after it."),
+        "",
+    );
+    set(
+        &p,
+        json!({"images": {url.clone(): {"width": 640, "height": 360, "format": "jpeg", "frame_count": 0}}}),
+        vec![],
+    );
+}
+
+/// One post with every Markdown feature a Mattermost client draws (shoptalk #13), written the
+/// way the ClaudeCast bots write, and one message attachment like Seerr's (shoptalk #15).
+fn seed_markdown(app: &App) {
+    let md = "## Build report\n\
+**Bold**, *italic*, ~~struck~~, `inline code` and a [link](https://example.org/docs).\n\
+Mentions: @lena, @anton and @here, channel ~general, tag #release, emoji :tada: :thumbsup:\n\n\
+### Steps\n\
+1. Pull the branch\n\
+2. Run the tests\n   - unit\n   - replay\n\
+3. Ship\n\n\
+- one\n- two\n\n\
+> A quoted line from the review.\n> And its second line.\n\n\
+```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n\
+| Step | Status |\n| --- | --- |\n| Build | Done |\n| Tests | 215 passed |\n\n\
+---\n\
+Last line after a rule.";
+    app.add_post(DEV, SARA, md, "");
+    app.add_post(DEV, LENA, ":tada:", "");
+
+    let base = std::env::var("MM_IMAGE_BASE")
+        .or_else(|_| std::env::var("MM_TESTSERVER_ADDR"))
+        .unwrap_or_else(|_| "127.0.0.1:8065".to_string());
+    let p = app.add_post(DEV, MIKK, "", "");
+    let id = p["id"].clone();
+    // The shape Bo's Seerr posts have: title, emoji line, two long fields, a poster.
+    let p2 = app.add_post(DEV, MIKK, "", "");
+    let id2 = p2["id"].clone();
+    let mut db = app.db.lock().unwrap();
+    if let Some(post) = db.posts.iter_mut().find(|x| x.v["id"] == id2) {
+        post.v["props"] = json!({
+            "from_bot": "true",
+            "attachments": [{
+                "color": "#9B5DE5",
+                "title": "Made-up Sequel (2026)",
+                "text": ":white_check_mark: Approved: \"Made-up Sequel (2026)\"",
+                "fields": [
+                    {"title": "Requested By:", "value": "BrayFam", "short": false},
+                    {"title": "Status:", "value": "Processing", "short": false}
+                ],
+                "thumb_url": format!("http://{base}/static/poster.jpg")
+            }]
+        });
+    }
+    if let Some(post) = db.posts.iter_mut().find(|x| x.v["id"] == id) {
+        post.v["props"] = json!({
+            "from_bot": "true",
+            "attachments": [{
+                "color": "#9B5DE5",
+                "pretext": "New request",
+                "title": "Made-up Movie (2025)",
+                "title_link": "https://example.org/movie/1",
+                "text": "A film about a radio on a job site. :film_frames:",
+                "fields": [
+                    {"title": "Requested By:", "value": "Lena Petrova", "short": true},
+                    {"title": "Status:", "value": "Pending approval", "short": true},
+                    {"title": "Note:", "value": "Please add the 4K version if there is one.", "short": false}
+                ],
+                "thumb_url": format!("http://{base}/static/poster.jpg"),
+                "footer": "Seerr",
+                "ts": 1_765_000_000
+            }]
+        });
+    }
 }
 
 /// Posts every few seconds so live updates are visible with one client open.
@@ -1044,6 +1224,10 @@ async fn main() {
         .route("/users", get(users_query))
         .route("/users/status/ids", post(statuses))
         .route("/users/{user}/image", get(user_image))
+        .route("/files/{file}", get(file_bytes))
+        .route("/files/{file}/thumbnail", get(file_thumbnail))
+        .route("/files/{file}/preview", get(file_preview))
+        .route("/image", get(proxied_image))
         .route(
             "/users/me/channels/{channel}/posts/unread",
             get(unread_posts),
@@ -1064,6 +1248,8 @@ async fn main() {
     // Request logging: without it there is no way to tell "the client never
     // asked" from "the server answered wrongly", which is most of debugging.
     let router = gomon::routes(api)
+        // Plain image URLs for image links and link previews (shoptalk #9).
+        .route("/static/{name}", get(proxied_image))
         .with_state(app)
         .layer(middleware::from_fn(|req: Request, next: Next| async move {
             let method = req.method().clone();
