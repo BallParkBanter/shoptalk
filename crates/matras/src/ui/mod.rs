@@ -1565,6 +1565,22 @@ fn build_session_ui(
         });
         group.add_action(&pop);
         right.widget.insert_action_group("navigation", Some(&group));
+        // Escape on the panel closes it too (shoptalk #18): with the page
+        // unable to pop, the navigation view swallowed the key.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed({
+            let tx = tx.clone();
+            move |_, key, _, mods| {
+                if key == gtk::gdk::Key::Escape && mods.is_empty() {
+                    framelog::mark("thread-escape");
+                    let _ = tx.send_blocking(Action::CloseRightPanel);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            }
+        });
+        right.widget.add_controller(keys);
     }
     // While a panel covers the conversation on a phone, the conversation page
     // cannot be popped: the edge swipe and Escape went straight to the channel
