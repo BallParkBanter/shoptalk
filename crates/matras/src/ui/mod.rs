@@ -2112,6 +2112,29 @@ impl Ui {
                 let ui = self.clone();
                 Rc::new(move |handle, anchor| ui.show_profile_by_handle(&handle, &anchor))
             },
+            // ~channel-name in a message (shoptalk #13): open it if we are in
+            // it, preferring the current team's channel of that name.
+            open_channel_by_name: {
+                let ui = self.clone();
+                Rc::new(move |name| {
+                    let id = {
+                        let st = ui.state.borrow();
+                        let team = st.current_team.clone().unwrap_or_default();
+                        let mut matches: Vec<_> =
+                            st.channels.values().filter(|c| c.name == name).collect();
+                        matches.sort_by_key(|c| c.team_id != team);
+                        matches.first().map(|c| c.id.clone())
+                    };
+                    if let Some(id) = id {
+                        ui.dispatch(Action::SelectChannel(id));
+                    }
+                })
+            },
+            // #hashtag in a message: search for it, as the official app does.
+            search: {
+                let ui = self.clone();
+                Rc::new(move |terms| ui.search(terms))
+            },
             show_profile: {
                 let ui = self.clone();
                 Rc::new(move |user_id, anchor| ui.show_profile(&user_id, &anchor))

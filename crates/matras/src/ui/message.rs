@@ -110,6 +110,10 @@ pub struct MessageActions {
     /// A clicked mention. By handle rather than by id, because that is all the
     /// text carries.
     pub show_profile_by_handle: Rc<dyn Fn(String, gtk::Widget)>,
+    /// A clicked `~channel-name`: open that channel.
+    pub open_channel_by_name: Rc<dyn Fn(String)>,
+    /// A clicked `#hashtag`: search for it.
+    pub search: Rc<dyn Fn(String)>,
 }
 
 /// The overflow menu's entries. One enum rather than one callback each: they
@@ -311,8 +315,14 @@ pub fn build(
     if own {
         bubble.add_css_class("mine");
     }
+    crate::markdown::set_own_handle(&state.borrow().me.username);
     for block in crate::markdown::parse_with(&post.message, &known) {
         bubble.append(&render_block(block, avatars, actions));
+    }
+    // Only emoji, one to eight: drawn large and without a bubble, as the
+    // official app does (shoptalk #13).
+    if crate::markdown::jumbo_emoji(&post.message) {
+        bubble.add_css_class("jumbo-emoji");
     }
 
     if post.is_edited() {
@@ -1660,12 +1670,26 @@ fn render_block(
             label.upcast()
         }
         crate::markdown::Block::Table { header, rows } => table(&header, &rows, actions),
-        crate::markdown::Block::Code { text, .. } => {
+        crate::markdown::Block::Code { text, language } => {
             label.set_text(&text);
             label.set_wrap(false);
             label.add_css_class("message-code");
             label.add_css_class("monospace");
-            code_scroller(&label).upcast()
+            let scroller = code_scroller(&label);
+            if language.trim().is_empty() {
+                return scroller.upcast();
+            }
+            // The language named in the fence, in the block's top corner, as
+            // the official app labels it (shoptalk #13).
+            let tag = gtk::Label::builder()
+                .label(language.trim())
+                .halign(gtk::Align::End)
+                .valign(gtk::Align::Start)
+                .build();
+            tag.add_css_class("code-language");
+            let overlay = gtk::Overlay::builder().child(&scroller).build();
+            overlay.add_overlay(&tag);
+            overlay.upcast()
         }
     }
 }
@@ -2961,6 +2985,8 @@ mod responsive_width_tests {
                 post_action: Rc::new(|_, _| {}),
                 open_permalink: Rc::new(|_| {}),
                 show_profile_by_handle: Rc::new(|_, _| {}),
+                open_channel_by_name: Rc::new(|_| {}),
+                search: Rc::new(|_| {}),
             };
             // The demo's table post, in a row as the feed builds it.
             let state = crate::demo::state();
@@ -3163,6 +3189,14 @@ fn image_source(width: i32, height: i32, scale_factor: i32, has_preview: bool) -
 fn follow_link(label: &gtk::Label, url: &str, actions: &MessageActions) -> glib::Propagation {
     if let Some(handle) = url.strip_prefix(crate::markdown::MENTION_SCHEME) {
         (actions.show_profile_by_handle)(handle.to_string(), label.clone().upcast());
+        return glib::Propagation::Stop;
+    }
+    if let Some(name) = url.strip_prefix(crate::markdown::CHANNEL_SCHEME) {
+        (actions.open_channel_by_name)(name.to_string());
+        return glib::Propagation::Stop;
+    }
+    if let Some(tag) = url.strip_prefix(crate::markdown::HASHTAG_SCHEME) {
+        (actions.search)(format!("#{tag}"));
         return glib::Propagation::Stop;
     }
     if let Some(post_id) = permalink(url) {

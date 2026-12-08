@@ -361,3 +361,20 @@ banner.call-banner button {
 .composer-placeholder {
   opacity: 0.8;
 }
+
+/* shoptalk #13: an emoji-only message is drawn large, without a bubble. */
+.bubble.jumbo-emoji, .bubble.mine.jumbo-emoji {
+  background: none;
+  padding: 0 2px;
+}
+.bubble.jumbo-emoji .message-body {
+  font-size: 40px;
+}
+/* The fence's language, small in the code block's corner. */
+.code-language {
+  font-size: 11px;
+  color: rgba(227, 228, 232, 0.64);
+  background: rgba(227, 228, 232, 0.08);
+  border-radius: 0 6px 0 6px;
+  padding: 1px 6px;
+}
