@@ -569,6 +569,32 @@ const QUICK_SWITCH_ROWS: usize = 10;
 /// a list to read rather than a shortcut.
 const COMPLETIONS: usize = 8;
 
+/// Mattermost's built-in slash commands, shown while the server's own list
+/// is on its way (shoptalk #8).
+const BUILT_IN_COMMANDS: &[(&str, &str, &str)] = &[
+    ("away", "", "Set your status to away"),
+    ("code", "[text]", "Show text as a code block"),
+    ("dnd", "", "Do not disturb"),
+    ("echo", "[message]", "Echo back text from your account"),
+    ("header", "[text]", "Edit the channel header"),
+    (
+        "invite",
+        "@[username] ~[channel]",
+        "Invite someone to a channel",
+    ),
+    ("join", "~[channel]", "Join an open channel"),
+    ("leave", "", "Leave this channel"),
+    ("me", "[message]", "Do an action"),
+    ("msg", "@[username] [message]", "Send a direct message"),
+    ("mute", "~[channel]", "Mute notifications for a channel"),
+    ("offline", "", "Set your status to offline"),
+    ("online", "", "Set your status to online"),
+    ("purpose", "[text]", "Edit the channel purpose"),
+    ("rename", "[text]", "Rename the channel"),
+    ("search", "[text]", "Search messages"),
+    ("shrug", "[message]", "Adds ¯\\_(ツ)_/¯ to your message"),
+];
+
 /// How many messages to pull when a channel is first opened.
 const INITIAL_POSTS: u32 = 60;
 /// "participant" or "participants", for "3 participants".
@@ -4438,6 +4464,62 @@ impl Ui {
         };
 
         match query {
+            Query::Slash(term) => {
+                // Mattermost's built-in commands answer at once; the server's
+                // list (custom ones too) replaces them when it lands.
+                let term = term.to_lowercase();
+                let candidate = |trigger: &str, hint: &str, desc: &str| autocomplete::Candidate {
+                    insert: format!("/{trigger}"),
+                    primary: if hint.is_empty() {
+                        format!("/{trigger}")
+                    } else {
+                        format!("/{trigger} {hint}")
+                    },
+                    secondary: desc.to_string(),
+                    image: None,
+                    user_id: None,
+                };
+                let local: Vec<_> = BUILT_IN_COMMANDS
+                    .iter()
+                    .filter(|(t, _, _)| t.starts_with(&term))
+                    .map(|(t, h, d)| candidate(t, h, d))
+                    .take(COMPLETIONS)
+                    .collect();
+                self.set_completions(local);
+
+                let (client, team) = {
+                    let st = self.state.borrow();
+                    (st.client.clone(), st.current_team.clone())
+                };
+                let Some(team) = team else { return };
+                self.completion_generation
+                    .set(self.completion_generation.get() + 1);
+                let generation = self.completion_generation.get();
+                let ui = self.clone();
+                runtime::spawn(
+                    async move { client.autocomplete_commands(&team).await },
+                    move |result| {
+                        if ui.completion_generation.get() != generation {
+                            return;
+                        }
+                        let Ok(commands) = result else { return };
+                        let mut items: Vec<_> = commands
+                            .iter()
+                            .filter(|c| c.auto_complete && c.trigger.starts_with(&term))
+                            .map(|c| {
+                                candidate(&c.trigger, &c.auto_complete_hint, &c.auto_complete_desc)
+                            })
+                            .collect();
+                        if items.is_empty() {
+                            return;
+                        }
+                        items.sort_by(|a, b| a.insert.cmp(&b.insert));
+                        items.dedup_by(|a, b| a.insert == b.insert);
+                        items.truncate(COMPLETIONS);
+                        ui.set_completions(items);
+                    },
+                );
+            }
             Query::Emoji(term) => {
                 let term = term.to_lowercase();
                 let mut items: Vec<autocomplete::Candidate> = emojis::iter()

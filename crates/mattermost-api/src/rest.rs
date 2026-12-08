@@ -1671,6 +1671,16 @@ impl Client {
             .await
     }
 
+    /// `GET /api/v4/teams/{team_id}/commands/autocomplete` — the slash
+    /// commands this user may run in a team, built-in and custom.
+    pub async fn autocomplete_commands(&self, team_id: &str) -> Result<Vec<SlashCommand>> {
+        self.get(
+            &format!("/teams/{team_id}/commands/autocomplete"),
+            "list commands",
+        )
+        .await
+    }
+
     /// `POST /api/v4/commands/execute` — runs a slash command.
     ///
     /// The command's own output comes back as a post or an ephemeral message,
@@ -2015,4 +2025,19 @@ mod ldapauth_tests {
             .map(|(_, v)| v.into_owned());
         assert_eq!(token.as_deref(), Some("sess-token"));
     }
+}
+
+/// A slash command as the command list describes it.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct SlashCommand {
+    #[serde(default)]
+    pub trigger: String,
+    #[serde(default)]
+    pub auto_complete: bool,
+    #[serde(default)]
+    pub auto_complete_desc: String,
+    #[serde(default)]
+    pub auto_complete_hint: String,
+    #[serde(default)]
+    pub display_name: String,
 }

@@ -1113,6 +1113,15 @@ Last line after a rule.";
     }
 }
 
+/// The slash command list (shoptalk #8): two built-ins and one custom one.
+async fn commands() -> Json<Value> {
+    Json(json!([
+        {"trigger": "away", "auto_complete": true, "auto_complete_desc": "Set your status to away", "auto_complete_hint": ""},
+        {"trigger": "shrug", "auto_complete": true, "auto_complete_desc": "Adds a shrug to your message", "auto_complete_hint": "[message]"},
+        {"trigger": "seerr", "auto_complete": true, "auto_complete_desc": "Request a movie or show", "auto_complete_hint": "[title]"}
+    ]))
+}
+
 /// Posts every few seconds so live updates are visible with one client open.
 ///
 /// One of the lines lands in the seeded thread rather than in its channel:
@@ -1201,6 +1210,7 @@ async fn main() {
 
     let api = Router::new()
         .route("/users/login", post(login))
+        .route("/teams/{team}/commands/autocomplete", get(commands))
         .route("/users/logout", post(empty_object))
         .route("/config/client", get(client_config))
         .route("/license/client", get(empty_object))
