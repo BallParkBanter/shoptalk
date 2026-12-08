@@ -271,11 +271,30 @@ def grade(raw, text, got, layout):
     def frames_in(a, b, part=2):
         return [f[part] / 1000 for f in frames if a <= f[0] < b]
 
+    # Where the conversation stood at each touch: (time, value, lower, upper, page).
+    pos = []
+    last_touch = 0
+    for line in raw.splitlines():
+        p = line.split()
+        if line.startswith("FL input touch-begin"):
+            last_touch = int(p[3])
+        elif line.startswith("FL scrollpos feed"):
+            pos.append((last_touch, *map(float, p[3:7])))
+
     swipes = []
     for t, n in steps:
         if n.startswith("swipe-") and n != "swipes-end":
             w = window(steps, n)
             a, b = w
+            # The finger's direction is in the step name's order: even steps
+            # pull down (show older messages), odd ones push up.
+            idx = int(n.split("-")[1])
+            down = idx % 2 == 0
+            at = [x for x in pos if a <= x[0] < b]
+            room = True
+            if at:
+                _, v, lo, up, page = at[0]
+                room = (v > lo + 1) if down else (v + page < up - 1)
             moved = sorted({name for ts, name, v in scrolls if a <= ts < b})
             fr = frames_in(a, b)
             gaps = []
@@ -283,7 +302,7 @@ def grade(raw, text, got, layout):
             app = frames_in(a, b, 3)
             for x, y in zip(ends, ends[1:]):
                 gaps.append((y - x) / 1000)
-            swipes.append({"step": n, "moved": "feed" in moved, "frames": len(fr),
+            swipes.append({"step": n, "moved": "feed" in moved, "room": room, "frames": len(fr),
                            "worst_work_ms": max(fr) if fr else 0,
                            "over_16_7": sum(1 for v in fr if v > 16.7),
                            "worst_app_ms": max(app) if app else 0,
@@ -332,8 +351,12 @@ def table(label, r):
                      f"median {statistics.median(b):.0f}, worst {max(b):.0f} ms", ok(max(b), 100)))
     sw = r.get("swipes") or []
     if sw:
-        moved = sum(1 for x in sw if x["moved"])
-        rows.append(("Swipes that scrolled", "all", f"{moved} of {len(sw)}", "PASS" if moved == len(sw) else "FAIL"))
+        could = [x for x in sw if x["room"]]
+        moved = sum(1 for x in could if x["moved"])
+        ends = len(sw) - len(could)
+        rows.append(("Swipes that scrolled (where the list could move)", "all",
+                     f"{moved} of {len(could)}" + (f" ({ends} at an end)" if ends else ""),
+                     "PASS" if moved == len(could) else "FAIL"))
         worst = max(x["worst_work_ms"] for x in sw)
         over = sum(x["over_16_7"] for x in sw)
         frames = sum(x["frames"] for x in sw)

@@ -38,11 +38,18 @@ pub fn mark(name: &str) {
     }
 }
 
+thread_local! {
+    /// The watched lists, so each touch can say where they stood.
+    static WATCHED: std::cell::RefCell<Vec<(&'static str, glib::WeakRef<gtk::Adjustment>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Logs a list's scroll position as it moves (one line per change).
 pub fn watch_scroll(name: &'static str, adjustment: &gtk::Adjustment) {
     if !enabled() {
         return;
     }
+    WATCHED.with(|w| w.borrow_mut().push((name, adjustment.downgrade())));
     adjustment.connect_value_changed(move |adj| {
         eprintln!("FL scroll {} {name} {:.0}", now_us(), adj.value());
     });
@@ -95,6 +102,23 @@ pub fn attach(window: &impl IsA<gtk::Window>) {
             // What a touch lands on, innermost first: when a swipe does not
             // scroll, this says which widget had it.
             if kind == "touch-begin" {
+                // Where each mapped list stood: at an end, a swipe has
+                // nothing to move.
+                WATCHED.with(|w| {
+                    for (name, adj) in w.borrow().iter() {
+                        if let Some(adj) = adj.upgrade() {
+                            if adj.page_size() > 0.0 {
+                                eprintln!(
+                                    "FL scrollpos {name} {:.0} {:.0} {:.0} {:.0}",
+                                    adj.value(),
+                                    adj.lower(),
+                                    adj.upper(),
+                                    adj.page_size()
+                                );
+                            }
+                        }
+                    }
+                });
                 if let Some(w) = picker.upgrade() {
                     let mut chain = Vec::new();
                     let mut at = w.pick(x, y, gtk::PickFlags::DEFAULT);
