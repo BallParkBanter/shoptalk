@@ -42,6 +42,11 @@
   </supports>
 
   <releases>
+    <release version="0.4.2" date="2026-12-08">
+      <description>
+        <p>The message box looks and works like the Mattermost app's: the text across the top ("Write to" the channel), then +, @, / for commands with suggestions, emoji, ! for priority and a wide Send button that lights up when there is something to send. Long code blocks fold to four lines with "+N more lines".</p>
+      </description>
+    </release>
     <release version="0.4.1" date="2026-12-07">
       <description>
         <p>Fixes from the phone: dragging on message text scrolls again, threads open without the keyboard covering them, a tap anywhere on the message field opens the keyboard, and pictures sent as links show in the message. Messages draw Markdown as the Mattermost app does (numbered lists, heading sizes, ~channel and #hashtag links, your name highlighted, big emoji). Bot cards like Seerr's show their poster, fields side by side and a BOT tag, and a round arrow takes you back to the newest message.</p>
