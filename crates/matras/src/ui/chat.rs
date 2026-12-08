@@ -1125,7 +1125,13 @@ impl ChatView {
         bottom.append(&attachments);
         bottom.append(&composer);
         scroll_overlay.add_overlay(&bottom);
-        add_jump_to_latest(&scroll_overlay, &feed_stack, &bottom);
+        let on_scrollforward: Rc<dyn Fn()> = Rc::new(on_scrollforward);
+        add_jump_to_latest(
+            &scroll_overlay,
+            &feed_stack,
+            &bottom,
+            on_scrollforward.clone(),
+        );
         let feed: Rc<RefCell<Option<Rc<FeedView>>>> = Rc::default();
         let feed_pad = feed_pad(&bottom, {
             let feed = feed.clone();
@@ -1138,7 +1144,7 @@ impl ChatView {
         let feed_parts = FeedParts {
             render_context: render_context.clone(),
             on_scrollback: Rc::new(on_scrollback),
-            on_scrollforward: Rc::new(on_scrollforward),
+            on_scrollforward,
             bottom: bottom.clone(),
             pad_class: feed_pad.class.clone(),
             phone: Rc::new(Cell::new(false)),
@@ -2470,6 +2476,48 @@ pub(super) fn splice_window(old: &[u64], new: &[u64]) -> (usize, usize, usize) {
 /// is the same explicit-navigation escape hatch `restore_anchor` already uses;
 /// it never moves the list upwards, so a re-measure that shrinks the estimate
 /// cannot jump anyone into history.
+/// How long the arrow keeps the list on its newest row: about a second, enough
+/// for rows above to be measured and pictures to arrive, while the bottom
+/// moves.
+const JUMP_HOLD_FRAMES: u32 = 60;
+
+/// Goes to the last row and keeps the list there for `frames` frames, as the
+/// rows above are measured and the end moves. Stops early if the reader
+/// touches the list.
+fn hold_at_newest(list: &gtk::ListView, frames: u32) {
+    let Some(adjustment) = list.vadjustment() else {
+        return;
+    };
+    let count = Rc::new(Cell::new(0u32));
+    let last_set = Rc::new(Cell::new(f64::NAN));
+    list.add_tick_callback(move |list, _| {
+        count.set(count.get() + 1);
+        // The reader moved it: let go.
+        let set = last_set.get();
+        if !set.is_nan() && (adjustment.value() - set).abs() > 2.0 && adjustment.value() < set {
+            return glib::ControlFlow::Break;
+        }
+        let n = list.model().map(|m| m.n_items()).unwrap_or(0);
+        if n > 0 && count.get() % 6 == 1 {
+            list.scroll_to(n - 1, gtk::ListScrollFlags::NONE, None);
+        }
+        let bottom = (adjustment.upper() - adjustment.page_size()).max(0.0);
+        if adjustment.value() < bottom {
+            adjustment.set_value(bottom);
+        }
+        last_set.set(adjustment.value());
+        if count.get() >= frames {
+            super::touch_debug::log(&format!(
+                "jump to newest: held, at {:.0} of {bottom:.0}",
+                adjustment.value()
+            ));
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    });
+}
+
 pub(super) fn scroll_list_to_newest(list: &gtk::ListView, items: u32, reason: &str) {
     // An empty list has nothing to scroll to, and GTK warns if asked.
     let Some(position) = items.checked_sub(1) else {
@@ -2540,15 +2588,51 @@ pub(super) fn build_composer_frame(entry: &gtk::TextView) -> (gtk::Frame, gtk::L
     // A vertical scrollbar adds its own minimum length to the scroller's
     // minimum height, which made the empty field twice a line tall. It only
     // appears once the text actually overflows; External still scrolls.
+    // The box is as tall as its text, up to six lines (shoptalk #20). GtkTextView
+    // leaves its top and bottom margins out of the height it asks for, so the
+    // scroller came up 12 px short and scrolled the first line half out of
+    // sight to keep the cursor in view. The text's real extent, margins and
+    // all, is measured here and given to the scroller as its height.
+    let fit = {
+        let scroller = scroller.downgrade();
+        let entry = entry.downgrade();
+        move || {
+            let (Some(scroller), Some(entry)) = (scroller.upgrade(), entry.upgrade()) else {
+                return;
+            };
+            let buffer = entry.buffer();
+            let (y, h) = entry.line_yrange(&buffer.end_iter());
+            let content = y + h + entry.top_margin() + entry.bottom_margin();
+            let want = content.clamp(COMPOSER_MIN_CONTENT_HEIGHT, COMPOSER_MAX_CONTENT_HEIGHT);
+            if scroller.min_content_height() != want {
+                super::touch_debug::log(&format!("composer height {want} (text {content})"));
+                scroller.set_min_content_height(want);
+            }
+            // Everything fits: nothing to scroll, the first line at the top.
+            if content <= COMPOSER_MAX_CONTENT_HEIGHT {
+                scroller.vadjustment().set_value(0.0);
+            }
+        }
+    };
+    let fit = std::rc::Rc::new(fit);
     scroller.vadjustment().connect_changed({
         let scroller = scroller.clone();
+        let fit = fit.clone();
         move |adjustment| {
+            fit();
             let overflows = adjustment.upper() > adjustment.page_size() + 1.0;
             scroller.set_vscrollbar_policy(if overflows {
                 gtk::PolicyType::Automatic
             } else {
                 gtk::PolicyType::External
             });
+        }
+    });
+    entry.buffer().connect_changed({
+        let fit = fit.clone();
+        move |_| {
+            let fit = fit.clone();
+            glib::idle_add_local_once(move || fit());
         }
     });
     let hint = gtk::Label::builder()
@@ -2903,7 +2987,12 @@ fn set_scrolled_up(bottom: &gtk::Box, adj: &gtk::Adjustment) {
 /// message once you have scrolled a screen or more up, as the official app
 /// has it (shoptalk #15). It follows `bottom`'s "scrolled-far" class, so it
 /// needs no plumbing of its own.
-fn add_jump_to_latest(overlay: &gtk::Overlay, feed_stack: &gtk::Stack, bottom: &gtk::Box) {
+fn add_jump_to_latest(
+    overlay: &gtk::Overlay,
+    feed_stack: &gtk::Stack,
+    bottom: &gtk::Box,
+    load_newer: Rc<dyn Fn()>,
+) {
     let jump = gtk::Button::builder()
         .icon_name("go-down-symbolic")
         .tooltip_text("Jump to newest")
@@ -2913,6 +3002,11 @@ fn add_jump_to_latest(overlay: &gtk::Overlay, feed_stack: &gtk::Stack, bottom: &
         .build();
     jump.add_css_class("circular");
     jump.add_css_class("jump-to-latest");
+    // Leaves focus (and the keyboard) where it is (shoptalk #22): a press that
+    // took focus closed the keyboard, the window grew, the arrow (placed
+    // against the composer's top) moved out from under the finger, and the tap
+    // never became a click.
+    jump.set_focus_on_click(false);
     jump.connect_clicked({
         let feed_stack = feed_stack.clone();
         move |_| {
@@ -2920,15 +3014,24 @@ fn add_jump_to_latest(overlay: &gtk::Overlay, feed_stack: &gtk::Stack, bottom: &
                 .visible_child()
                 .and_downcast::<gtk::ScrolledWindow>()
             else {
+                super::touch_debug::log("jump to newest: no feed");
                 return;
             };
             let Some(list) = scroller.child().and_downcast::<gtk::ListView>() else {
                 return;
             };
             let n = list.model().map(|m| m.n_items()).unwrap_or(0);
-            if n > 0 {
-                list.scroll_to(n - 1, gtk::ListScrollFlags::NONE, None);
-            }
+            let adj = scroller.vadjustment();
+            super::touch_debug::log(&format!(
+                "jump to newest: {n} rows, at {:.0} of {:.0}",
+                adj.value(),
+                (adj.upper() - adj.page_size()).max(0.0)
+            ));
+            // A feed that does not run to the newest message (after a jump to
+            // an old post, or a gap after being away) fetches it; the list
+            // is then followed to its end as it fills.
+            load_newer();
+            hold_at_newest(&list, JUMP_HOLD_FRAMES);
         }
     });
     bottom.connect_css_classes_notify({
@@ -3044,6 +3147,8 @@ fn composer_options_button(menu: adaptive_menu::Menu) -> gtk::ToggleButton {
     button.add_css_class("flat");
     button.add_css_class("circular");
     button.add_css_class("composer-options");
+    // Leaves the focus, and the keyboard, with the field (shoptalk #21).
+    button.set_focus_on_click(false);
     button
 }
 

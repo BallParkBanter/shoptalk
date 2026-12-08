@@ -70,9 +70,13 @@ pub fn tap_to_type(area: &impl IsA<gtk::Widget>, text: &gtk::TextView) {
             super::touch_debug::log("tap-to-type: focused and keyboard up, tap goes to the text");
             return;
         }
-        let touch = gesture
-            .current_event_device()
-            .is_some_and(|d| d.source() == gdk::InputSource::Touchscreen);
+        // On the phone every tap counts as a finger, whatever GTK reports
+        // the device as: a tap misread as a pointer, on a field that already
+        // had focus, used to return here with no keyboard (shoptalk #11).
+        let touch = super::has_touchscreen()
+            || gesture
+                .current_event_device()
+                .is_some_and(|d| d.source() == gdk::InputSource::Touchscreen);
         if !touch && view.has_focus() {
             return;
         }
@@ -90,7 +94,15 @@ pub fn tap_to_type(area: &impl IsA<gtk::Widget>, text: &gtk::TextView) {
             gesture.set_state(gtk::EventSequenceState::Claimed);
             osk_set_visible(true);
         }
+        // Focus moved away and back makes the input method (text-input-v3)
+        // start afresh for this field, even if it thought it had it already.
+        if view.has_focus() {
+            if let Some(root) = view.root() {
+                gtk::prelude::RootExt::set_focus(&root, None::<&gtk::Widget>);
+            }
+        }
         let grabbed = view.grab_focus();
+        view.reset_im_context();
         super::touch_debug::log(&format!("tap-to-type: grab_focus={grabbed} has_focus={}", view.has_focus()));
         // At the end of the text, where people continue typing.
         let buffer = view.buffer();
@@ -103,9 +115,31 @@ pub fn tap_to_type(area: &impl IsA<gtk::Widget>, text: &gtk::TextView) {
                 if touch {
                     osk_set_visible(true);
                 }
-                v.grab_focus();
+                if !v.has_focus() {
+                    v.grab_focus();
+                }
             }
         });
+        // Check the keyboard really came up (the window gets shorter); ask
+        // once more if it did not.
+        if touch {
+            let v = view.downgrade();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || {
+                let Some(v) = v.upgrade() else { return };
+                let h = v.root().and_downcast::<gtk::Window>().map(|w| w.height()).unwrap_or(-1);
+                let up = h > 0 && h < 640;
+                super::touch_debug::log(&format!(
+                    "tap-to-type: after 600 ms keyboard_up={up} window_h={h} has_focus={}",
+                    v.has_focus()
+                ));
+                if !up {
+                    if !v.has_focus() {
+                        v.grab_focus();
+                    }
+                    osk_set_visible(true);
+                }
+            });
+        }
     });
     area.add_controller(tap);
 }
