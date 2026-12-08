@@ -15,8 +15,10 @@ use crate::avatars::Avatars;
 use crate::state::SharedState;
 use crate::ui::message::{self, MessageActions, RowOptions};
 
-pub(super) const COMPOSER_MIN_CONTENT_HEIGHT: i32 = 28;
-pub(super) const COMPOSER_MAX_CONTENT_HEIGHT: i32 = 108;
+// One line of 16 px text plus the field's 6 px margins, and five more lines
+// before it scrolls (shoptalk #8: the Mattermost field's text size).
+pub(super) const COMPOSER_MIN_CONTENT_HEIGHT: i32 = 34;
+pub(super) const COMPOSER_MAX_CONTENT_HEIGHT: i32 = 144;
 const COMPOSER_OPTIONS_BUTTON_WIDTH: i32 = 36;
 pub(super) const COMPOSER_SEND_ICON: &str = "paper-plane-symbolic";
 
@@ -95,8 +97,10 @@ fn last_seen_phrase(
     }
 }
 
+const COMPOSER_LINE_HEIGHT: i32 = 22;
+
 pub(super) fn composer_content_height(lines: i32) -> i32 {
-    (COMPOSER_MIN_CONTENT_HEIGHT + lines.saturating_sub(1) * 20)
+    (COMPOSER_MIN_CONTENT_HEIGHT + lines.saturating_sub(1) * COMPOSER_LINE_HEIGHT)
         .clamp(COMPOSER_MIN_CONTENT_HEIGHT, COMPOSER_MAX_CONTENT_HEIGHT)
 }
 
@@ -3455,11 +3459,11 @@ mod tests {
 
     #[test]
     fn composer_is_one_line_high_and_uses_a_clear_send_affordance() {
-        assert_eq!(COMPOSER_MIN_CONTENT_HEIGHT, 28);
-        assert_eq!(COMPOSER_MAX_CONTENT_HEIGHT, 108);
-        assert_eq!(composer_content_height(1), 28);
-        assert_eq!(composer_content_height(2), 48);
-        assert_eq!(composer_content_height(99), 108);
+        assert_eq!(COMPOSER_MIN_CONTENT_HEIGHT, 34);
+        assert_eq!(COMPOSER_MAX_CONTENT_HEIGHT, 144);
+        assert_eq!(composer_content_height(1), 34);
+        assert_eq!(composer_content_height(2), 56);
+        assert_eq!(composer_content_height(99), 144);
         assert_eq!(COMPOSER_SEND_ICON, "paper-plane-symbolic");
     }
 
