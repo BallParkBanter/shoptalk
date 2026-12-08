@@ -22,6 +22,7 @@ mod call_dock;
 mod chat;
 mod composer;
 mod dialogs;
+mod framelog;
 mod gomon_call;
 mod gomon_panels;
 mod gomon_stage;
@@ -809,6 +810,7 @@ pub fn build_window(app: &adw::Application) {
 
     // Closing uses the same close-request path as the titlebar button; Ctrl+Q
     // remains the separate application-wide quit action.
+    framelog::attach(&window);
     shortcuts::install_window_close_shortcut(app, &window);
     shortcuts::install_help_overlay(app, &window);
 
@@ -1541,6 +1543,13 @@ fn build_session_ui(
             channels.set_inbox_button_visible(show_in_sidebar);
             chat.set_inbox_button_visible(show_in_chat);
         }
+    });
+    split.connect_show_content_notify(|split| {
+        framelog::mark(if split.shows_content() {
+            "content-shown"
+        } else {
+            "list-shown"
+        });
     });
     split.connect_show_content_notify({
         let channels = channels.clone();
@@ -6562,6 +6571,7 @@ impl Ui {
         if channel_id.is_empty() {
             return;
         }
+        framelog::mark("channel-select");
         self.split.set_show_content(true);
         let already_open = self.state.borrow().current_channel.as_deref() == Some(&channel_id);
         // Nothing is being left when the same channel is asked for a second
@@ -6604,6 +6614,7 @@ impl Ui {
             st.current_channel = Some(channel_id.clone());
         }
         self.refresh_messages();
+        framelog::mark("channel-shown");
         if let Some(anchor) = self.state.borrow().scroll_anchors.get(&channel_id).cloned() {
             self.chat.restore_anchor(&anchor);
         }

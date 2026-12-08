@@ -1,0 +1,134 @@
+//! `SHOPTALK_FRAMELOG=1` (shoptalk #16): a log of every frame, every touch and
+//! key, and named marks where the app reacts, so `scripts/speed-gate.sh` can
+//! measure what a person feels with real touch input: tap to the frame that
+//! answers it, how long each frame took, and whether a swipe moved the list.
+//!
+//! One line per event on stderr, all times on the monotonic clock in
+//! microseconds (GDK's event times are the same clock in milliseconds):
+//!
+//! * `FL frame <start_us> <end_us> <work_us>`: a frame from its update phase
+//!   to the end of painting; `work_us` is how long the app spent on it.
+//! * `FL input <kind> <time_us> <x> <y>`: touch-begin, touch-end, press, key.
+//! * `FL mark <time_us> <name>`: the app did something a person waits for.
+//! * `FL scroll <time_us> <name> <value>`: a list moved.
+//!
+//! Costs nothing when the variable is not set: every entry point checks a
+//! cached flag first.
+
+use std::cell::Cell;
+use std::sync::OnceLock;
+
+use gtk::glib;
+use gtk::prelude::*;
+
+pub fn enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SHOPTALK_FRAMELOG").is_some())
+}
+
+fn now_us() -> i64 {
+    glib::monotonic_time()
+}
+
+/// Something the app did that a person is waiting to see.
+pub fn mark(name: &str) {
+    if enabled() {
+        eprintln!("FL mark {} {name}", now_us());
+    }
+}
+
+/// Logs a list's scroll position as it moves (one line per change).
+pub fn watch_scroll(name: &'static str, adjustment: &gtk::Adjustment) {
+    if !enabled() {
+        return;
+    }
+    adjustment.connect_value_changed(move |adj| {
+        eprintln!("FL scroll {} {name} {:.0}", now_us(), adj.value());
+    });
+}
+
+/// Frames and input for the whole window.
+pub fn attach(window: &impl IsA<gtk::Window>) {
+    if !enabled() {
+        return;
+    }
+    // When this process started, on the same clock (USER_HZ is 100).
+    let start_ticks: f64 = std::fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|s| {
+            s.rsplit_once(')')?
+                .1
+                .split_whitespace()
+                .nth(19)?
+                .parse()
+                .ok()
+        })
+        .unwrap_or(0.0);
+    let uptime: f64 = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse().ok())
+        .unwrap_or(0.0);
+    let age_us = ((uptime - start_ticks / 100.0) * 1e6) as i64;
+    eprintln!("FL mark {} process-start", now_us() - age_us);
+    mark("window-built");
+    let window = window.as_ref().clone();
+
+    // Input, seen before any widget handles it.
+    let input = gtk::EventControllerLegacy::new();
+    input.set_propagation_phase(gtk::PropagationPhase::Capture);
+    input.connect_event(|_, event| {
+        let kind = match event.event_type() {
+            gtk::gdk::EventType::TouchBegin => Some("touch-begin"),
+            gtk::gdk::EventType::TouchEnd => Some("touch-end"),
+            gtk::gdk::EventType::ButtonPress => Some("press"),
+            gtk::gdk::EventType::KeyPress => Some("key"),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            let (x, y) = event.position().unwrap_or((-1.0, -1.0));
+            eprintln!(
+                "FL input {kind} {} {x:.0} {y:.0}",
+                i64::from(event.time()) * 1000
+            );
+        }
+        glib::Propagation::Proceed
+    });
+    window.add_controller(input);
+
+    // Frames: from the update phase (where the app's work starts) to the end
+    // of painting.
+    let attach_clock = move |clock: gtk::gdk::FrameClock| {
+        let start = std::rc::Rc::new(Cell::new(0i64));
+        clock.connect_update({
+            let start = start.clone();
+            move |_| start.set(now_us())
+        });
+        clock.connect_layout({
+            let start = start.clone();
+            move |_| {
+                if start.get() == 0 {
+                    start.set(now_us());
+                }
+            }
+        });
+        clock.connect_after_paint(move |_| {
+            let end = now_us();
+            let began = start.replace(0);
+            let began = if began == 0 { end } else { began };
+            eprintln!("FL frame {began} {end} {}", end - began);
+        });
+    };
+    if let Some(clock) = window.frame_clock() {
+        attach_clock(clock);
+    } else {
+        let done = std::rc::Rc::new(Cell::new(false));
+        window.connect_map(move |w| {
+            if done.replace(true) {
+                return;
+            }
+            if let Some(clock) = w.frame_clock() {
+                attach_clock(clock);
+            }
+        });
+    }
+}

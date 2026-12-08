@@ -77,6 +77,7 @@ impl ChannelSidebar {
             .vexpand(true)
             .child(&list)
             .build();
+        super::framelog::watch_scroll("list", &scroller.vadjustment());
 
         let title = gtk::Label::builder()
             .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -515,6 +516,7 @@ impl ChannelSidebar {
         });
         self.list.select_row(selected);
 
+        super::framelog::mark(&format!("list-refresh:{}", rows.len()));
         *self.rows.borrow_mut() = rows;
         drop(st);
         *self.updating.borrow_mut() = false;
