@@ -121,6 +121,10 @@ pub struct MessageActions {
     /// A clicked mention. By handle rather than by id, because that is all the
     /// text carries.
     pub show_profile_by_handle: Rc<dyn Fn(String, gtk::Widget)>,
+    /// A clicked `~channel-name`: open that channel.
+    pub open_channel_by_name: Rc<dyn Fn(String)>,
+    /// A clicked `#hashtag`: search for it.
+    pub search: Rc<dyn Fn(String)>,
 }
 
 /// The overflow menu's entries. One enum rather than one callback each: they
@@ -175,6 +179,16 @@ pub fn build(
     let presence = st.presence(&author_id);
     // Read while the borrow is open; the row is built after it closes.
     let custom_status = st.users.get(&author_id).and_then(|u| u.custom_status());
+    // A bot account, or a post a bot or webhook made: the official app tags
+    // the name "BOT" (shoptalk #15).
+    let flag = |key: &str| {
+        post.props
+            .get(key)
+            .is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true"))
+    };
+    let is_bot = st.users.get(&author_id).is_some_and(|u| u.is_bot)
+        || flag("from_bot")
+        || flag("from_webhook");
     drop(st);
     let receipt = super::receipts::tick(post, state);
 
@@ -262,6 +276,14 @@ pub fn build(
             .spacing(6)
             .build();
         meta.append(&name);
+        if is_bot {
+            let tag = gtk::Label::builder()
+                .label("BOT")
+                .valign(gtk::Align::Center)
+                .build();
+            tag.add_css_class("bot-tag");
+            meta.append(&tag);
+        }
 
         // Somebody's custom status — the palm tree, the house — next to their
         // name, which is where it answers the question it exists to answer:
@@ -322,8 +344,14 @@ pub fn build(
     if own {
         bubble.add_css_class("mine");
     }
+    crate::markdown::set_own_handle(&state.borrow().me.username);
     for block in crate::markdown::parse_with(&post.message, &known) {
         bubble.append(&render_block(block, avatars, actions));
+    }
+    // Only emoji, one to eight: drawn large and without a bubble, as the
+    // official app does (shoptalk #13).
+    if crate::markdown::jumbo_emoji(&post.message) {
+        bubble.add_css_class("jumbo-emoji");
     }
 
     if post.is_edited() {
@@ -963,7 +991,7 @@ fn attachment_card(
 ) -> gtk::Widget {
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(2)
+        .spacing(6)
         .build();
 
     let line = |text: &str, classes: &[&str]| {
@@ -971,6 +999,7 @@ fn attachment_card(
             .label(text)
             .xalign(0.0)
             .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .selectable(text_selectable())
             .can_focus(false)
             .build();
@@ -979,19 +1008,28 @@ fn attachment_card(
         }
         label
     };
+    // Pretext, text and field values are Markdown in Mattermost, so emoji
+    // shortcodes, bold and links work in them (shoptalk #15).
+    let markdown = |text: &str| -> gtk::Widget {
+        let blocks = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        for block in crate::markdown::parse(text) {
+            blocks.append(&render_block(block, avatars, actions));
+        }
+        blocks.upcast()
+    };
 
     if !card.author_name.is_empty() {
         content.append(&line(&card.author_name, &["caption", "dim-label"]));
     }
-    if !card.pretext.is_empty() {
-        content.append(&line(&card.pretext, &["dim-label"]));
-    }
     if !card.title.is_empty() {
         // A title with a link is a link; without one it is just bold.
         if card.title_link.is_empty() {
-            content.append(&line(&card.title, &["heading"]));
+            content.append(&line(&card.title, &["heading", "attachment-title"]));
         } else {
-            let title = line("", &["heading"]);
+            let title = line("", &["heading", "attachment-title"]);
             title.set_markup(&format!(
                 "<a href=\"{}\">{}</a>",
                 crate::markdown::escape_for_pango(&card.title_link),
@@ -1001,27 +1039,47 @@ fn attachment_card(
         }
     }
     if !card.text.is_empty() {
-        for block in crate::markdown::parse(&card.text) {
-            content.append(&render_block(block, avatars, actions));
-        }
+        content.append(&markdown(&card.text));
     }
 
+    // Short fields sit two to a row, long ones take the whole width, as the
+    // official app lays them out (shoptalk #15).
+    let mut pending_short: Option<gtk::Widget> = None;
     for field in &card.fields {
         let value = field.text();
         if field.title.is_empty() && value.is_empty() {
             continue;
         }
-        let row = gtk::Box::builder()
+        let cell = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .margin_top(4)
+            .spacing(2)
+            .hexpand(true)
             .build();
         if !field.title.is_empty() {
-            row.append(&line(&field.title, &["caption-heading"]));
+            cell.append(&line(&field.title, &["attachment-field-title"]));
         }
         if !value.is_empty() {
-            row.append(&line(&value, &[]));
+            cell.append(&markdown(&value));
         }
-        content.append(&row);
+        if field.short {
+            match pending_short.take() {
+                Some(first) => {
+                    let pair = gtk::Box::builder().spacing(12).homogeneous(true).build();
+                    pair.append(&first);
+                    pair.append(&cell);
+                    content.append(&pair);
+                }
+                None => pending_short = Some(cell.upcast()),
+            }
+        } else {
+            if let Some(first) = pending_short.take() {
+                content.append(&first);
+            }
+            content.append(&cell);
+        }
+    }
+    if let Some(first) = pending_short.take() {
+        content.append(&first);
     }
 
     if !card.footer.is_empty() {
@@ -1031,15 +1089,42 @@ fn attachment_card(
     if content.first_child().is_none() && !card.fallback.is_empty() {
         content.append(&line(&card.fallback, &[]));
     }
-
     content.set_hexpand(true);
-    content.set_margin_start(10);
+
+    // The thumbnail (a poster, for Seerr) beside the text, at the right.
+    let body = gtk::Box::builder()
+        .spacing(10)
+        .margin_start(12)
+        .margin_end(10)
+        .build();
+    body.append(&content);
+    if card.thumb_url.starts_with("http") {
+        body.append(&attachment_picture(
+            &card.thumb_url,
+            ATTACHMENT_THUMB,
+            avatars,
+            true,
+        ));
+    }
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .margin_top(10)
+        .margin_bottom(10)
+        .build();
+    column.append(&body);
+    if card.image_url.starts_with("http") {
+        let image = attachment_picture(&card.image_url, (LINK_CARD_WIDTH, 0), avatars, false);
+        image.set_margin_start(12);
+        image.set_margin_end(10);
+        column.append(&image);
+    }
 
     // The sender's colour, where they gave one — it usually encodes the status
     // of whatever the card reports, so it carries meaning. Drawn rather than
     // styled: a per-widget stylesheet needs the style context, deprecated in
     // GTK 4.10, and one CSS provider per card would be a lot of stylesheets.
-    let stripe = gtk::DrawingArea::builder().width_request(3).build();
+    let stripe = gtk::DrawingArea::builder().width_request(4).build();
     let colour = gtk::gdk::RGBA::parse(&card.color).ok();
     stripe.set_draw_func(move |area, cr, width, height| {
         let colour = colour.unwrap_or_else(|| {
@@ -1062,9 +1147,72 @@ fn attachment_card(
         .orientation(gtk::Orientation::Horizontal)
         .build();
     row.add_css_class("attachment-card");
+    row.set_overflow(gtk::Overflow::Hidden);
     row.append(&stripe);
-    row.append(&content);
-    row.upcast()
+    row.append(&column);
+    // Pretext sits above the card, outside its border, as in the official app.
+    if card.pretext.is_empty() {
+        return row.upcast();
+    }
+    let outer = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .build();
+    outer.append(&markdown(&card.pretext));
+    outer.append(&row);
+    outer.upcast()
+}
+
+/// An attachment thumbnail's box: the official app's poster size.
+const ATTACHMENT_THUMB: (i32, i32) = (72, 108);
+
+/// The pictures an attachment names (thumb and image), so the conversation
+/// redraws when one lands.
+pub(super) fn attachment_image_urls(post: &Post) -> Vec<String> {
+    post.attachments()
+        .into_iter()
+        .flat_map(|a| [a.thumb_url, a.image_url])
+        .filter(|u| u.starts_with("http"))
+        .collect()
+}
+
+/// A picture from an attachment, loaded like a link card's (through the
+/// server's image proxy). `(w, 0)` means "this wide, height from the picture".
+fn attachment_picture(url: &str, size: (i32, i32), avatars: &Avatars, thumb: bool) -> gtk::Widget {
+    let picture = gtk::Picture::builder()
+        .content_fit(if thumb {
+            gtk::ContentFit::Cover
+        } else {
+            gtk::ContentFit::Contain
+        })
+        .valign(gtk::Align::Center)
+        .can_shrink(true)
+        .build();
+    picture.add_css_class("link-image");
+    let (w, h) = size;
+    match avatars.link_image(url) {
+        Some(texture) => {
+            let h = if h > 0 {
+                h
+            } else {
+                (w as i64 * texture.height() as i64 / texture.width().max(1) as i64) as i32
+            };
+            picture.set_size_request(w, h);
+            picture.set_paintable(Some(&texture));
+        }
+        None => {
+            let h = if h > 0 { h } else { w / 2 };
+            picture.set_size_request(w, h);
+            picture.add_css_class("loading");
+        }
+    }
+    if thumb {
+        picture.set_halign(gtk::Align::End);
+        picture.set_hexpand(false);
+    } else {
+        picture.set_halign(gtk::Align::Start);
+    }
+    picture.upcast()
 }
 
 /// A link the server resolved into a title and a description.
@@ -1783,12 +1931,26 @@ fn render_block(
             label.upcast()
         }
         crate::markdown::Block::Table { header, rows } => table(&header, &rows, actions),
-        crate::markdown::Block::Code { text, .. } => {
+        crate::markdown::Block::Code { text, language } => {
             label.set_text(&text);
             label.set_wrap(false);
             label.add_css_class("message-code");
             label.add_css_class("monospace");
-            code_scroller(&label).upcast()
+            let scroller = code_scroller(&label);
+            if language.trim().is_empty() {
+                return scroller.upcast();
+            }
+            // The language named in the fence, in the block's top corner, as
+            // the official app labels it (shoptalk #13).
+            let tag = gtk::Label::builder()
+                .label(language.trim())
+                .halign(gtk::Align::End)
+                .valign(gtk::Align::Start)
+                .build();
+            tag.add_css_class("code-language");
+            let overlay = gtk::Overlay::builder().child(&scroller).build();
+            overlay.add_overlay(&tag);
+            overlay.upcast()
         }
     }
 }
@@ -3084,6 +3246,8 @@ mod responsive_width_tests {
                 post_action: Rc::new(|_, _| {}),
                 open_permalink: Rc::new(|_| {}),
                 show_profile_by_handle: Rc::new(|_, _| {}),
+                open_channel_by_name: Rc::new(|_| {}),
+                search: Rc::new(|_| {}),
             };
             // The demo's table post, in a row as the feed builds it.
             let state = crate::demo::state();
@@ -3286,6 +3450,14 @@ fn image_source(width: i32, height: i32, scale_factor: i32, has_preview: bool) -
 fn follow_link(label: &gtk::Label, url: &str, actions: &MessageActions) -> glib::Propagation {
     if let Some(handle) = url.strip_prefix(crate::markdown::MENTION_SCHEME) {
         (actions.show_profile_by_handle)(handle.to_string(), label.clone().upcast());
+        return glib::Propagation::Stop;
+    }
+    if let Some(name) = url.strip_prefix(crate::markdown::CHANNEL_SCHEME) {
+        (actions.open_channel_by_name)(name.to_string());
+        return glib::Propagation::Stop;
+    }
+    if let Some(tag) = url.strip_prefix(crate::markdown::HASHTAG_SCHEME) {
+        (actions.search)(format!("#{tag}"));
         return glib::Propagation::Stop;
     }
     if let Some(post_id) = permalink(url) {

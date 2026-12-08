@@ -254,6 +254,7 @@ impl FeedItem {
                         super::message::link_image_url(embed).as_deref() == Some(url)
                     }) || super::message::inline_image_urls(post)
                         .iter()
+                        .chain(super::message::attachment_image_urls(post).iter())
                         .any(|u| u == url);
                 }
                 if let Some(name) = key.strip_prefix("emoji:") {
@@ -1079,6 +1080,7 @@ impl ChatView {
         bottom.append(&attachments);
         bottom.append(&composer);
         scroll_overlay.add_overlay(&bottom);
+        add_jump_to_latest(&scroll_overlay, &feed_stack, &bottom);
         let feed: Rc<RefCell<Option<Rc<FeedView>>>> = Rc::default();
         let feed_pad = feed_pad(&bottom, {
             let feed = feed.clone();
@@ -2823,6 +2825,81 @@ fn set_scrolled_up(bottom: &gtk::Box, adj: &gtk::Adjustment) {
     } else {
         bottom.add_css_class("scrolled-up");
     }
+    // More than a screen above the newest message: the jump arrow shows.
+    let far = adj.upper() - (adj.value() + adj.page_size()) > adj.page_size();
+    if far != bottom.has_css_class("scrolled-far") {
+        if far {
+            bottom.add_css_class("scrolled-far");
+        } else {
+            bottom.remove_css_class("scrolled-far");
+        }
+    }
+}
+
+/// The round arrow just above the composer that takes you back to the newest
+/// message once you have scrolled a screen or more up, as the official app
+/// has it (shoptalk #15). It follows `bottom`'s "scrolled-far" class, so it
+/// needs no plumbing of its own.
+fn add_jump_to_latest(overlay: &gtk::Overlay, feed_stack: &gtk::Stack, bottom: &gtk::Box) {
+    let jump = gtk::Button::builder()
+        .icon_name("go-down-symbolic")
+        .tooltip_text("Jump to newest")
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::End)
+        .visible(false)
+        .build();
+    jump.add_css_class("circular");
+    jump.add_css_class("jump-to-latest");
+    jump.connect_clicked({
+        let feed_stack = feed_stack.clone();
+        move |_| {
+            let Some(scroller) = feed_stack
+                .visible_child()
+                .and_downcast::<gtk::ScrolledWindow>()
+            else {
+                return;
+            };
+            let Some(list) = scroller.child().and_downcast::<gtk::ListView>() else {
+                return;
+            };
+            let n = list.model().map(|m| m.n_items()).unwrap_or(0);
+            if n > 0 {
+                list.scroll_to(n - 1, gtk::ListScrollFlags::NONE, None);
+            }
+        }
+    });
+    bottom.connect_css_classes_notify({
+        let jump = jump.downgrade();
+        move |bottom| {
+            if let Some(jump) = jump.upgrade() {
+                jump.set_visible(bottom.has_css_class("scrolled-far"));
+            }
+        }
+    });
+    // Placed just above the composer, wherever the composer's top is.
+    overlay.connect_get_child_position({
+        let jump = jump.downgrade();
+        let bottom = bottom.downgrade();
+        move |overlay, widget| {
+            let (jump, bottom) = (jump.upgrade()?, bottom.upgrade()?);
+            if widget != jump.upcast_ref::<gtk::Widget>() {
+                return None;
+            }
+            let (_, natural, _, _) = jump.measure(gtk::Orientation::Vertical, -1);
+            let (_, width, _, _) = jump.measure(gtk::Orientation::Horizontal, -1);
+            let top = bottom
+                .compute_bounds(overlay)
+                .map(|b| b.y() as i32)
+                .unwrap_or(overlay.height());
+            Some(gtk::gdk::Rectangle::new(
+                (overlay.width() - width) / 2,
+                (top - natural - 12).max(0),
+                width,
+                natural,
+            ))
+        }
+    });
+    overlay.add_overlay(&jump);
 }
 
 /// The compact composer menu keeps attachment, scheduling, and priority

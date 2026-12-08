@@ -14,6 +14,13 @@ use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 /// The URL scheme mentions are rendered with. Not a real scheme — it exists so
 /// a link handler can tell "open this person" from "open this web page".
 pub const MENTION_SCHEME: &str = "mm-mention:";
+/// `~channel-name` links (shoptalk #13): opens the channel.
+pub const CHANNEL_SCHEME: &str = "mm-channel:";
+/// `#hashtag` links (shoptalk #13): searches for the tag.
+pub const HASHTAG_SCHEME: &str = "mm-hashtag:";
+/// The Onyx theme's mention highlight (Mattermost `mentionHighlightBg` and
+/// `mentionHighlightLink`): your own name and @here / @channel / @all.
+const MENTION_HIGHLIGHT: (&str, &str) = ("#0D6E6E", "#A4F4F4");
 
 /// A message split into things a widget can be built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +57,8 @@ pub fn parse_with(message: &str, known: &dyn Fn(&str) -> Option<String>) -> Vec<
     // Nesting depth of list items, so a nested bullet is indented rather than
     // flattened onto the parent.
     let mut list_depth: usize = 0;
+    // Per open list: the next number of a numbered list, `None` for bullets.
+    let mut numbers: Vec<Option<u64>> = Vec::new();
     let mut quote_depth: usize = 0;
     // The table being read: its rows so far, and where in `text` the current
     // cell started (cells are written into `text` like any prose, then cut).
@@ -121,29 +130,51 @@ pub fn parse_with(message: &str, known: &dyn Fn(&str) -> Option<String>) -> Vec<
                 in_link = false;
                 text.push_str("</a>");
             }
-            Event::Start(Tag::Heading { .. }) => text.push_str("<b><big>"),
-            Event::End(TagEnd::Heading(_)) => {
-                text.push_str("</big></b>\n");
+            // Sized as the official app sizes them against 16 px text (28, 25,
+            // 22, 20, 18, 16), semi-bold (shoptalk #13).
+            Event::Start(Tag::Heading { level, .. }) => {
+                text.push_str(&format!(
+                    "<span size=\"{}%\" weight=\"600\">",
+                    heading_percent(level as usize)
+                ));
             }
-            Event::Start(Tag::List(_)) => {
+            Event::End(TagEnd::Heading(_)) => {
+                text.push_str("</span>\n");
+            }
+            Event::Start(Tag::List(start)) => {
                 // A nested list opens inside its parent's item, whose text has
                 // just been written and has no line break after it yet.
                 if list_depth > 0 {
                     text.push('\n');
                 }
                 list_depth += 1;
+                numbers.push(start);
             }
             Event::End(TagEnd::List(_)) => {
                 list_depth = list_depth.saturating_sub(1);
+                numbers.pop();
                 if list_depth == 0 {
                     text.push('\n');
                 }
             }
             Event::Start(Tag::Item) => {
                 text.push_str(&"    ".repeat(list_depth.saturating_sub(1)));
-                text.push_str("• ");
+                // Numbered lists keep their numbers; bullets alternate by
+                // depth, as the official app draws them.
+                match numbers.last_mut() {
+                    Some(Some(n)) => {
+                        text.push_str(&format!("{n}. "));
+                        *n += 1;
+                    }
+                    _ => text.push_str(if list_depth % 2 == 1 { "• " } else { "◦ " }),
+                }
             }
-            Event::End(TagEnd::Item) => text.push('\n'),
+            Event::End(TagEnd::Item) => {
+                // A nested list already ended its last line.
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+            }
             Event::Start(Tag::BlockQuote(_)) => quote_depth += 1,
             Event::End(TagEnd::BlockQuote(_)) => {
                 quote_depth = quote_depth.saturating_sub(1);
@@ -188,7 +219,7 @@ pub fn parse_with(message: &str, known: &dyn Fn(&str) -> Option<String>) -> Vec<
                 text.clear();
             }
             Event::SoftBreak | Event::HardBreak => text.push('\n'),
-            Event::Rule => text.push_str("\n──────\n"),
+            Event::Rule => text.push_str("\n────────────────────\n"),
             // Tables, footnotes, HTML: rendered as their own text rather than
             // dropped, since dropping loses what someone wrote.
             Event::Html(t) | Event::InlineHtml(t) => text.push_str(&escape(&t)),
@@ -198,6 +229,28 @@ pub fn parse_with(message: &str, known: &dyn Fn(&str) -> Option<String>) -> Vec<
     text.push_str(&inline(&prose, known));
     flush(&mut text, &mut blocks);
     blocks
+}
+
+fn heading_percent(level: usize) -> u32 {
+    [175, 156, 138, 125, 113, 100][level.clamp(1, 6) - 1]
+}
+
+/// Whether a message is only emoji, one to eight of them: the official app
+/// draws those large ("jumbo emoji", shoptalk #13).
+pub fn jumbo_emoji(message: &str) -> bool {
+    let tokens: Vec<&str> = message.split_whitespace().collect();
+    if tokens.is_empty() || tokens.len() > 8 {
+        return false;
+    }
+    tokens.iter().all(|t| {
+        if let Some(name) = t.strip_prefix(':').and_then(|t| t.strip_suffix(':')) {
+            return matches!(
+                crate::emoji::resolve(name),
+                crate::emoji::Rendered::Unicode(_)
+            );
+        }
+        !t.is_empty() && t.chars().all(|c| !c.is_ascii() && !c.is_alphabetic())
+    })
 }
 
 /// Escapes for Pango, then substitutes the things Mattermost writes as text
@@ -258,17 +311,54 @@ fn url_at(text: &str) -> &str {
     }
 }
 
+thread_local! {
+    /// Your own username, so a mention of you is highlighted (set by the app
+    /// once it knows who you are).
+    static OWN_HANDLE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Tells the parser whose mentions to highlight: the signed-in user's.
+pub fn set_own_handle(handle: &str) {
+    OWN_HANDLE.with(|h| *h.borrow_mut() = handle.to_string());
+}
+
+fn highlighted(handle: &str) -> bool {
+    matches!(handle, "here" | "channel" | "all")
+        || OWN_HANDLE.with(|h| !h.borrow().is_empty() && h.borrow().eq_ignore_ascii_case(handle))
+}
+
 fn inline_plain(text: &str, known: &dyn Fn(&str) -> Option<String>) -> String {
     let escaped = escape(text);
     let mut out = String::with_capacity(escaped.len());
     let mut rest = escaped.as_str();
 
-    while let Some(start) = rest.find([':', '@']) {
+    while let Some(start) = rest.find([':', '@', '~', '#']) {
         out.push_str(&rest[..start]);
         let sigil = rest.as_bytes()[start];
         let after = &rest[start + 1..];
+        // `~` and `#` only start a word (not "a~b", not the "&#39;" of an
+        // escaped quote), as in the official app.
+        let word_start = out
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '>' | ','));
 
         let end = match sigil {
+            b'~' | b'#' if !word_start => None,
+            b'~' => Some(
+                after
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+                    .unwrap_or(after.len()),
+            )
+            .filter(|end| *end > 0),
+            // A hashtag: a letter, then at least two more (Mattermost's rule).
+            b'#' => Some(
+                after
+                    .find(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.')))
+                    .unwrap_or(after.len()),
+            )
+            .map(|end| after[..end].trim_end_matches('.').len())
+            .filter(|end| *end >= 3 && after.chars().next().is_some_and(char::is_alphabetic)),
             b':' => after.find(':').filter(|end| {
                 // A shortcode has no spaces in it; "10:30 and" is not one.
                 let name = &after[..*end];
@@ -285,6 +375,16 @@ fn inline_plain(text: &str, known: &dyn Fn(&str) -> Option<String>) -> String {
         };
 
         match (sigil, end) {
+            (b'~', Some(end)) => {
+                let name = &after[..end];
+                out.push_str(&format!("<a href=\"{CHANNEL_SCHEME}{name}\">~{name}</a>"));
+                rest = &after[end..];
+            }
+            (b'#', Some(end)) => {
+                let tag = &after[..end];
+                out.push_str(&format!("<a href=\"{HASHTAG_SCHEME}{tag}\">#{tag}</a>"));
+                rest = &after[end..];
+            }
             (b':', Some(end)) => {
                 let name = &after[..end];
                 match crate::emoji::resolve(name) {
@@ -314,8 +414,17 @@ fn inline_plain(text: &str, known: &dyn Fn(&str) -> Option<String>) -> String {
                 // A link rather than a coloured span, so clicking it opens the
                 // person. The scheme is ours; the label's activate-link
                 // handler recognises it and never lets it reach a browser.
-                out.push_str(&format!("<a href=\"{MENTION_SCHEME}{}\">@", escape(handle)));
-                out.push_str(&escape(&shown));
+                out.push_str(&format!("<a href=\"{MENTION_SCHEME}{}\">", escape(handle)));
+                if highlighted(handle) {
+                    let (bg, fg) = MENTION_HIGHLIGHT;
+                    out.push_str(&format!(
+                        "<span background=\"{bg}\" foreground=\"{fg}\">@{}</span>",
+                        escape(&shown)
+                    ));
+                } else {
+                    out.push('@');
+                    out.push_str(&escape(&shown));
+                }
                 out.push_str("</a>");
                 rest = &after[end..];
             }
@@ -354,6 +463,51 @@ fn escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shoptalk_13_lists_headings_links() {
+        // Numbered lists keep their numbers; bullets alternate by depth.
+        let t = text_of("1. one\n2. two\n   - inner\n3. three");
+        assert!(
+            t.contains("1. one") && t.contains("2. two") && t.contains("3. three"),
+            "{t}"
+        );
+        assert!(t.contains("    ◦ inner"), "{t}");
+        assert!(
+            !t.contains("\n\n3."),
+            "no blank line after a nested list: {t:?}"
+        );
+        let t = text_of("4. four\n5. five");
+        assert!(t.starts_with("4. four"), "{t}");
+        // Headings graded by level.
+        assert!(text_of("# Big").contains("size=\"175%\""));
+        assert!(text_of("### Small").contains("size=\"138%\""));
+        // ~channel and #hashtag link; not inside words or escaped quotes.
+        let t = text_of("see ~town-square and #release ok");
+        assert!(
+            t.contains("<a href=\"mm-channel:town-square\">~town-square</a>"),
+            "{t}"
+        );
+        assert!(
+            t.contains("<a href=\"mm-hashtag:release\">#release</a>"),
+            "{t}"
+        );
+        let t = text_of("a~b it's #1 c#sharp #ab");
+        assert!(
+            !t.contains("mm-channel") && !t.contains("mm-hashtag"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn shoptalk_13_jumbo_emoji() {
+        assert!(jumbo_emoji(":tada:"));
+        assert!(jumbo_emoji(":tada: :thumbsup:"));
+        assert!(jumbo_emoji("🎉👍"));
+        assert!(!jumbo_emoji("yay :tada:"));
+        assert!(!jumbo_emoji(""));
+        assert!(!jumbo_emoji(":a: :a: :a: :a: :a: :a: :a: :a: :a:"));
+    }
 
     fn text_of(message: &str) -> String {
         match parse(message).as_slice() {
@@ -439,7 +593,8 @@ mod tests {
     #[test]
     fn lists_are_indented_by_depth() {
         assert_eq!(text_of("- one\n- two"), "• one\n• two");
-        assert_eq!(text_of("- one\n    - deep"), "• one\n    • deep");
+        // shoptalk #13: nested bullets alternate, as in the official app.
+        assert_eq!(text_of("- one\n    - deep"), "• one\n    ◦ deep");
     }
 
     #[test]

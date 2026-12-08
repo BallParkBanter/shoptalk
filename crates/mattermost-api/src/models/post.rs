@@ -191,6 +191,9 @@ pub struct MessageAttachment {
     pub footer: String,
     #[serde(default)]
     pub image_url: String,
+    /// A small picture beside the text (a poster, a logo).
+    #[serde(default)]
+    pub thumb_url: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
