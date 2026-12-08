@@ -42,6 +42,11 @@
   </supports>
 
   <releases>
+    <release version="0.4.1" date="2026-12-07">
+      <description>
+        <p>Fixes from the phone: dragging on message text scrolls again, threads open without the keyboard covering them, a tap anywhere on the message field opens the keyboard, and pictures sent as links show in the message. Messages draw Markdown as the Mattermost app does (numbered lists, heading sizes, ~channel and #hashtag links, your name highlighted, big emoji). Bot cards like Seerr's show their poster, fields side by side and a BOT tag, and a round arrow takes you back to the newest message.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-07">
       <description>
         <p>Mattermost's colours: blue buttons and links, your own messages in dark navy, Mattermost's online and away colours, and its green Join button for calls.</p>
