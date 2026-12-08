@@ -83,8 +83,26 @@ def latest_message():
     return posts[-1]["message"] if posts else ""
 
 
+def precheck():
+    """The VM's touch service dies with every VM restart (its /tmp is wiped)."""
+    if "prw" not in vm("ls -la /tmp/vm-touch.fifo 2>/dev/null"):
+        here = os.path.dirname(os.path.abspath(__file__))
+        subprocess.run(["scp", "-P", "2223", "-q", f"{here}/vm-touch.py",
+                        "bobray@127.0.0.1:/tmp/vm-touch.py"], check=True)
+        pw = open(os.path.expanduser("~/.config/nura-vm/password")).read().strip()
+        vm(f"rm -f /tmp/vm-touch.fifo; echo '{pw}' | sudo -S -p '' systemd-run --unit vm-touch "
+           f"--collect python3 /tmp/vm-touch.py >/dev/null 2>&1; sleep 1.5")
+        if "prw" not in vm("ls -la /tmp/vm-touch.fifo 2>/dev/null"):
+            sys.exit("speed gate: the VM touch service will not start")
+    try:
+        urllib.request.urlopen(f"{SERVER}/static/poster.jpg", timeout=3)
+    except Exception:
+        sys.exit("speed gate: the fake server is not answering on :8070")
+
+
 def run(label, layout):
     L = LAYOUTS[layout]
+    precheck()
     vm(f": > {LOG}")
     # Warm the cache once, then measure a warm start.
     launch()
@@ -367,7 +385,8 @@ def main():
         open(f"{out}/{label}.log", "w").write(raw)
     r = grade(raw, text, got, layout)
     rows = table(label, r)
-    json.dump({"label": label, "layout": layout, "text": text, "got": got, "result": r,
+    print(f"(host load during the run: {os.getloadavg()[1]:.1f}; above ~4 the VM's timings are skewed)")
+    json.dump({"label": label, "layout": layout, "host_load": os.getloadavg(), "text": text, "got": got, "result": r,
                "table": rows}, open(f"{out}/{label}.json", "w"), indent=1)
     sys.exit(0 if all(x[3] in ("PASS", "n/a") for x in rows) else 1)
 

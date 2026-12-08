@@ -77,7 +77,8 @@ pub fn attach(window: &impl IsA<gtk::Window>) {
     // Input, seen before any widget handles it.
     let input = gtk::EventControllerLegacy::new();
     input.set_propagation_phase(gtk::PropagationPhase::Capture);
-    input.connect_event(|_, event| {
+    let picker = window.downgrade();
+    input.connect_event(move |_, event| {
         let kind = match event.event_type() {
             gtk::gdk::EventType::TouchBegin => Some("touch-begin"),
             gtk::gdk::EventType::TouchEnd => Some("touch-end"),
@@ -91,6 +92,28 @@ pub fn attach(window: &impl IsA<gtk::Window>) {
                 "FL input {kind} {} {x:.0} {y:.0}",
                 i64::from(event.time()) * 1000
             );
+            // What a touch lands on, innermost first: when a swipe does not
+            // scroll, this says which widget had it.
+            if kind == "touch-begin" {
+                if let Some(w) = picker.upgrade() {
+                    let mut chain = Vec::new();
+                    let mut at = w.pick(x, y, gtk::PickFlags::DEFAULT);
+                    while let Some(widget) = at {
+                        let classes = widget.css_classes().join(".");
+                        chain.push(format!(
+                            "{}{}{}",
+                            widget.type_().name(),
+                            if classes.is_empty() { "" } else { "." },
+                            classes
+                        ));
+                        if chain.len() >= 8 {
+                            break;
+                        }
+                        at = widget.parent();
+                    }
+                    eprintln!("FL pick {}", chain.join(" < "));
+                }
+            }
         }
         glib::Propagation::Proceed
     });
