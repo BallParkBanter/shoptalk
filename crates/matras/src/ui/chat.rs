@@ -474,6 +474,10 @@ fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
     {
         let adjustment = scroller.vadjustment();
         messages.connect_items_changed(move |model, position, removed, added| {
+            super::framelog::mark(&format!(
+                "feed-items-changed:{position}:-{removed}:+{added}:of{}",
+                model.n_items()
+            ));
             if scroll_trace_enabled() {
                 tracing::info!(
                     target: "matras::scroll",
@@ -1976,6 +1980,21 @@ impl ChatView {
         if removed == 0 && prefix == end {
             return;
         }
+        // Same number of items in the changed span: replace only the ones
+        // that changed. One span from the first change to the last rebuilt
+        // every row in between (shoptalk #16: 14 rows in one frame).
+        if removed == end - prefix {
+            for i in prefix..end {
+                if old[i] != new[i] {
+                    self.feed().messages.splice(
+                        i as u32,
+                        1,
+                        &[glib::BoxedAnyObject::new(items[i].clone())],
+                    );
+                }
+            }
+            return;
+        }
         let additions: Vec<glib::BoxedAnyObject> = items[prefix..end]
             .iter()
             .cloned()
@@ -3045,7 +3064,8 @@ pub(super) fn post_revision(post: &Post, state: &SharedState) -> u64 {
     let _ = serde_json::to_writer(HashWriter(&mut hash), post);
     let st = state.borrow();
     st.author_name(post).hash(&mut hash);
-    st.presence(&post.user_id).hash(&mut hash);
+    // Not the author's status: the dot on the row follows it in place
+    // (`profile::sync_live_presence`), so a status change rebuilds nothing.
     st.saved_posts.contains(&post.id).hash(&mut hash);
     st.me.id.hash(&mut hash);
     if let Some(status) = st

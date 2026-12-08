@@ -2209,6 +2209,7 @@ impl Ui {
     /// Redraws only the message surfaces — used when something cosmetic lands,
     /// such as an avatar finishing its download.
     fn refresh_messages(self: &Rc<Self>) {
+        profile::sync_live_presence(&self.state.borrow());
         let inbox_count = self.state.borrow().inbox_badge_count();
         self.channels.set_inbox_count(inbox_count);
         let actions = self.message_actions();

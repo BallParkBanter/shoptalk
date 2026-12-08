@@ -243,6 +243,62 @@ pub fn with_presence(avatar: &adw::Avatar, presence: Presence) -> gtk::Overlay {
     overlay
 }
 
+thread_local! {
+    /// Status dots on message rows, by user: a status change recolours them
+    /// in place instead of rebuilding every message by that person
+    /// (shoptalk #16: statuses arrive just after a conversation opens, and
+    /// rebuilding those rows stalled the first swipe).
+    static LIVE: std::cell::RefCell<std::collections::HashMap<String, Vec<glib::WeakRef<gtk::Box>>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// [`with_presence`] for a message row: the dot follows the person's status
+/// without the row being rebuilt (see [`sync_live_presence`]).
+pub fn with_live_presence(avatar: &adw::Avatar, user_id: &str, presence: Presence) -> gtk::Overlay {
+    let overlay = with_presence(avatar, presence);
+    if let Some(dot) = overlay.last_child().and_downcast::<gtk::Box>() {
+        LIVE.with(|live| {
+            live.borrow_mut()
+                .entry(user_id.to_string())
+                .or_default()
+                .push(dot.downgrade());
+        });
+    }
+    overlay
+}
+
+/// Brings every live status dot up to date, and forgets the dots of rows
+/// that are gone. A few dozen widgets at most.
+pub fn sync_live_presence(state: &crate::state::AppState) {
+    LIVE.with(|live| {
+        let mut live = live.borrow_mut();
+        live.retain(|user_id, dots| {
+            dots.retain(|d| d.upgrade().is_some());
+            if dots.is_empty() {
+                return false;
+            }
+            let presence = state.presence(user_id);
+            let class = presence_class(presence);
+            for dot in dots.iter().filter_map(|d| d.upgrade()) {
+                if dot.has_css_class(class) {
+                    continue;
+                }
+                for c in [
+                    "presence-online",
+                    "presence-away",
+                    "presence-dnd",
+                    "presence-offline",
+                ] {
+                    dot.remove_css_class(c);
+                }
+                dot.add_css_class(class);
+                dot.set_tooltip_text(Some(presence_label(presence)));
+            }
+            true
+        });
+    });
+}
+
 pub(super) fn presence_badge_size(avatar_size: i32) -> i32 {
     (avatar_size / 3).clamp(10, 14)
 }
