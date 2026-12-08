@@ -14,6 +14,9 @@
 ///
 /// Not exhaustive — it covers what actually turns up in reactions. Extend it
 /// when something renders as `:name:` that should not.
+#[path = "emoji_mm_names.rs"]
+mod mm_names;
+
 const ALIASES: &[(&str, &str)] = &[
     ("thinking_face", "thinking"),
     ("slightly_smiling_face", "slightly_smiling"),
@@ -79,6 +82,14 @@ pub fn resolve(name: &str) -> Rendered {
                     return Rendered::Unicode(emoji.as_str());
                 }
             }
+        }
+        // Mattermost's own names (iamcal) where gemoji calls it something
+        // else: `film_frames` is gemoji's `film_strip` (shoptalk #15).
+        if let Some((_, glyph)) = mm_names::MATTERMOST_NAMES
+            .iter()
+            .find(|(mm, _)| *mm == candidate)
+        {
+            return Rendered::Unicode(glyph);
         }
         // Some clients send the emoji itself rather than a name.
         if let Some(emoji) = emojis::get(candidate) {
@@ -159,6 +170,13 @@ pub fn record_recent(value: Option<&str>, name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mattermost_only_names_resolve() {
+        // iamcal names gemoji lacks (shoptalk #15).
+        assert!(matches!(resolve("film_frames"), Rendered::Unicode(_)));
+        assert!(matches!(resolve("admission_tickets"), Rendered::Unicode(_)));
+    }
+
     #[test]
     fn recent_emoji_count_up_and_lead_by_use() {
         let v = record_recent(None, "fire");
