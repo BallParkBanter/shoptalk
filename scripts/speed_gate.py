@@ -105,6 +105,9 @@ def precheck():
 def run(label, layout):
     L = LAYOUTS[layout]
     precheck()
+    # Start from a known list: folded categories are kept on the device, and
+    # one left folded moves every row the taps aim at.
+    vm(f"rm -f ~/.var/app/{APP}/data/{APP}/folded-categories")
     vm(f": > {LOG}")
     # Warm the cache once, then measure a warm start.
     launch()
