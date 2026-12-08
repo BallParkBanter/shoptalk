@@ -6386,6 +6386,7 @@ impl Ui {
                 }
             }
             Action::CloseRightPanel => {
+                framelog::mark("panel-closed");
                 self.right.set_mode(PanelMode::Hidden);
                 self.overlay.set_show_sidebar(false);
             }
@@ -6904,6 +6905,7 @@ impl Ui {
     // ---------------------------------------------------------------- threads
 
     fn open_thread(self: &Rc<Self>, root_id: String) {
+        framelog::mark("thread-open");
         // Flush the previous thread's reply before the box is reused.
         self.save_thread_draft();
         // Files waiting for another thread's reply belong to that reply (and

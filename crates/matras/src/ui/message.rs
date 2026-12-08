@@ -697,6 +697,7 @@ pub fn build(
                 {
                     return;
                 }
+                super::touch_debug::log("click on message: thread opened");
                 (actions.open_thread)(root.clone());
             }
         });
@@ -959,6 +960,7 @@ fn attach_post_context_menu(
         let menu_opened = menu_opened.clone();
         move |gesture, x, y| {
             if let Some(row) = gesture.widget() {
+                super::touch_debug::log("long-press menu opened");
                 menu_opened.set(true);
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 open(&row, x, y);

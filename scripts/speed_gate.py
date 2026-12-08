@@ -46,7 +46,7 @@ LAYOUTS = {
     "v04": {"dev_row": (150, 217), "gen_row": (150, 527), "back": (33, 68), "field": (200, 880),
             "fold": None},
     "v05": {"dev_row": (150, 379), "gen_row": (150, 684), "back": (33, 68), "field": (200, 880),
-            "fold": (120, 590)},
+            "fold": (120, 590), "msg_text": (200, 505), "replies": (110, 422)},
 }
 
 BUDGET = {"tap_ms": 100, "open_ms": 150, "frame_ms": 16.7, "start_ms": 1000}
@@ -177,6 +177,9 @@ def run(label, layout):
     launch()
     time.sleep(12)
     step("start-end")
+    # shoptalk #17: a phone starts on the channel list, not an empty page.
+    start_page = last_page() or "list"
+    step(f"startpage-{start_page}")
 
     # Get to the channel list whichever page the app opened on: back from a
     # conversation (or the empty page), then Escape in case the list was
@@ -206,6 +209,21 @@ def run(label, layout):
     step("opens-end")
     to_list(L)
     open_row(L, x, y)
+
+    # Navigation (shoptalk #18), on the fresh conversation at its bottom: a
+    # tap on a message's text does not open its thread; its reply count
+    # does; back from the thread is the channel, not the channel list.
+    time.sleep(1.5)
+    step("nav-tap-message")
+    touch(f"tap {L['msg_text'][0]} {L['msg_text'][1]} 80")
+    time.sleep(2)
+    step("nav-open-replies")
+    touch(f"tap {L['replies'][0]} {L['replies'][1]} 80")
+    time.sleep(2.5)
+    step("nav-back")
+    touch(f"tap {L['back'][0]} {L['back'][1]} 80")
+    time.sleep(2)
+    step("nav-end")
 
     # Scrolling the conversation: swipes starting all over the feed, upward
     # and downward, including near the top (the 0.4.1 "1 in 4" report).
@@ -433,6 +451,19 @@ def grade(raw, text, got, layout):
             links.append({"step": n, "found": True, "moved": moved})
     out["link_swipes"] = links
 
+    sp = [n for t, n in steps if n.startswith("startpage-")]
+    out["start_page"] = sp[0].split("-", 1)[1] if sp else None
+    def marks_in(name):
+        a, b = window(steps, name)
+        return [n for ts, n in marks if a <= ts < b]
+    if any(n == "nav-tap-message" for _, n in steps):
+        out["nav"] = {
+            "tap_opened_thread": "thread-open" in marks_in("nav-tap-message"),
+            "replies_opened_thread": "thread-open" in marks_in("nav-open-replies"),
+            "back_closed_thread": "panel-closed" in marks_in("nav-back"),
+            "back_left_channel": "list-shown" in marks_in("nav-back"),
+        }
+
     folds = []
     for t, n in steps:
         if n.startswith("fold-"):
@@ -497,6 +528,21 @@ def table(label, r):
         oa = sum(x["app_over_16_7"] for x in sw)
         rows.append(("Scrolling frames, app part (before drawing)", "none > 16.7 ms",
                      f"worst {wa:.1f} ms, {oa} of {frames} over", ok(wa, 16.7)))
+    if r.get("start_page"):
+        rows.append(("Cold start lands on", "channel list", r["start_page"],
+                     "PASS" if r["start_page"] == "list" else "FAIL"))
+    nv = r.get("nav")
+    if nv:
+        rows.append(("Tap on a message's text", "no thread",
+                     "opened a thread" if nv["tap_opened_thread"] else "no thread",
+                     "FAIL" if nv["tap_opened_thread"] else "PASS"))
+        rows.append(("Tap on the reply count", "opens thread",
+                     "opened" if nv["replies_opened_thread"] else "nothing",
+                     "PASS" if nv["replies_opened_thread"] else "FAIL"))
+        ok_back = nv["back_closed_thread"] and not nv["back_left_channel"]
+        rows.append(("Back from a thread", "to the channel",
+                     "to the channel" if ok_back else ("to the list" if nv["back_left_channel"] else "nothing"),
+                     "PASS" if ok_back else "FAIL"))
     ls = r.get("link_swipes") or []
     if ls:
         found = [x for x in ls if x["found"]]
