@@ -33,14 +33,17 @@ ENV = ("export XDG_RUNTIME_DIR=/run/user/10000 WAYLAND_DISPLAY=wayland-0 "
        "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/10000/bus")
 APP = "io.github.ballparkbanter.Shoptalk"
 LOG = "/tmp/sg.log"
+# The app logs on CLOCK_MONOTONIC; /proc/uptime is CLOCK_BOOTTIME, which runs on
+# while the VM is paused, so the labels use the monotonic clock too.
+MONO = "python3 -c 'import time; print(int(time.monotonic()*1e6))'"
 SERVER = "http://127.0.0.1:8070"
 DEV = "ccccccccccccccccccccccdeve"
 
 # Where things are on screen (VM touch coordinates, 450 x 1000), per list layout.
 LAYOUTS = {
-    "v04": {"dev_row": (150, 217), "back": (33, 68), "field": (200, 880),
+    "v04": {"dev_row": (150, 217), "gen_row": (150, 295), "back": (33, 68), "field": (200, 880),
             "fold": None},
-    "v05": {"dev_row": (150, 0), "back": (33, 68), "field": (200, 880),
+    "v05": {"dev_row": (150, 0), "gen_row": (150, 0), "back": (33, 68), "field": (200, 880),
             "fold": (120, 0)},
 }
 
@@ -57,12 +60,12 @@ def touch(line):
 
 def step(name):
     """A label in the log, on the VM's clock, so the parser can cut it up."""
-    vm(f"echo \"FL step $(awk '{{printf \"%d\", $1*1000000}}' /proc/uptime) {name}\" >> {LOG}")
+    vm(f"echo \"FL step $({MONO}) {name}\" >> {LOG}")
 
 
 def launch(env=""):
     vm(f"{ENV}; systemctl --user stop sg-app 2>/dev/null; flatpak kill {APP} 2>/dev/null; sleep 1; "
-       f"echo \"FL launch $(awk '{{printf \"%d\", $1*1000000}}' /proc/uptime)\" >> {LOG}; "
+       f"echo \"FL launch $({MONO})\" >> {LOG}; "
        f"systemd-run --user --collect --unit sg-app -p StandardError=append:{LOG} "
        f"-p StandardOutput=file:/dev/null flatpak run --env=NURA_NO_IMPORT=1 "
        f"--env=SHOPTALK_FRAMELOG=1 --env=MATRAS_SERVER=http://10.0.2.2:8070 "
@@ -94,17 +97,28 @@ def run(label, layout):
 
     # The channel list is on screen after start on a phone; open Development
     # once (fetches), then go back and forth: the later opens are cached.
+    # Open both channels once (fetch), then switch between them: every later
+    # open is a cached channel that is not the one on screen.
     x, y = L["dev_row"]
-    touch(f"tap {x} {y} 80")
-    time.sleep(3)
-    for i in range(5):
+    rows = [L["gen_row"], L["dev_row"]]
+    for rx, ry in rows:
+        touch(f"tap {L['back'][0]} {L['back'][1]} 80")
+        time.sleep(2)
+        touch(f"tap {rx} {ry} 80")
+        time.sleep(3)
+    for i in range(6):
         step(f"back-{i}")
         touch(f"tap {L['back'][0]} {L['back'][1]} 80")
         time.sleep(2)
         step(f"open-{i}")
-        touch(f"tap {x} {y} 80")
+        rx, ry = rows[i % 2]
+        touch(f"tap {rx} {ry} 80")
         time.sleep(2.5)
     step("opens-end")
+    touch(f"tap {L['back'][0]} {L['back'][1]} 80")
+    time.sleep(2)
+    touch(f"tap {x} {y} 80")
+    time.sleep(2.5)
 
     # Scrolling the conversation: swipes starting all over the feed, upward
     # and downward, including near the top (the 0.4.1 "1 in 4" report).
@@ -153,7 +167,10 @@ def parse(raw):
             continue
         p = line.split()
         if p[1] == "frame":
-            frames.append((int(p[2]), int(p[3]), int(p[4])))
+            # start, end, work, app part, drawing part (older logs: no split)
+            app = int(p[5]) if len(p) > 5 else int(p[4])
+            draw = int(p[6]) if len(p) > 6 else 0
+            frames.append((int(p[2]), int(p[3]), int(p[4]), app, draw))
         elif p[1] == "input":
             inputs.append((p[2], int(p[3])))
         elif p[1] == "mark":
@@ -177,7 +194,7 @@ def window(steps, name, nxt_prefix=None):
 
 
 def first_frame_after(frames, t):
-    for s, e, w in frames:
+    for s, e, w, *_ in frames:
         if e >= t:
             return e
     return None
@@ -196,6 +213,9 @@ def grade(raw, text, got, layout):
         if fills:
             f = first_frame_after(frames, fills[0])
             out["start_ms"] = (f - start_launch) / 1000 if f else None
+            procs = [t for t, n in marks if n == "process-start" and t >= start_launch - 5_000_000]
+            if procs and f:
+                out["start_app_ms"] = (f - procs[-1]) / 1000
 
     def tap_latency(step_name, reaction):
         w = window(steps, step_name)
@@ -206,7 +226,12 @@ def grade(raw, text, got, layout):
         if not ends:
             return None, None
         lift = ends[0]
-        hits = [t for t, n in marks if n == reaction and lift - 50_000 <= t < b]
+        reactions = reaction if isinstance(reaction, tuple) else (reaction,)
+        hits = []
+        for r in reactions:
+            hits = [t for t, n in marks if n == r and lift - 50_000 <= t < b]
+            if hits:
+                break
         if not hits:
             return None, None
         # The first frame after the app reacted shows the answer.
@@ -214,8 +239,9 @@ def grade(raw, text, got, layout):
         return (f - lift) / 1000 if f else None, lift
 
     opens, backs = [], []
-    for i in range(5):
-        o, _ = tap_latency(f"open-{i}", "channel-shown")
+    for i in range(6):
+        # Messages on screen: "channel-shown" when the channel changes.
+        o, _ = tap_latency(f"open-{i}", ("channel-shown", "content-shown"))
         if o is not None:
             opens.append(o)
         bk, _ = tap_latency(f"back-{i}", "list-shown")
@@ -224,8 +250,8 @@ def grade(raw, text, got, layout):
     out["open_ms"] = opens
     out["back_ms"] = backs
 
-    def frames_in(a, b):
-        return [w / 1000 for s, e, w in frames if a <= s < b]
+    def frames_in(a, b, part=2):
+        return [f[part] / 1000 for f in frames if a <= f[0] < b]
 
     swipes = []
     for t, n in steps:
@@ -235,12 +261,15 @@ def grade(raw, text, got, layout):
             moved = sorted({name for ts, name, v in scrolls if a <= ts < b})
             fr = frames_in(a, b)
             gaps = []
-            ends = [e for s, e, w in frames if a <= s < b]
+            ends = [f[1] for f in frames if a <= f[0] < b]
+            app = frames_in(a, b, 3)
             for x, y in zip(ends, ends[1:]):
                 gaps.append((y - x) / 1000)
             swipes.append({"step": n, "moved": "feed" in moved, "frames": len(fr),
                            "worst_work_ms": max(fr) if fr else 0,
                            "over_16_7": sum(1 for v in fr if v > 16.7),
+                           "worst_app_ms": max(app) if app else 0,
+                           "app_over_16_7": sum(1 for v in app if v > 16.7),
                            "worst_gap_ms": max(gaps) if gaps else 0})
     out["swipes"] = swipes
 
@@ -249,8 +278,11 @@ def grade(raw, text, got, layout):
         if n.startswith("fold-"):
             a, b = window(steps, n)
             fr = frames_in(a, b)
+            app = frames_in(a, b, 3)
             folds.append({"step": n, "worst_work_ms": max(fr) if fr else 0,
-                          "over_16_7": sum(1 for v in fr if v > 16.7)})
+                          "over_16_7": sum(1 for v in fr if v > 16.7),
+                          "worst_app_ms": max(app) if app else 0,
+                          "app_over_16_7": sum(1 for v in app if v > 16.7)})
     out["folds"] = folds
 
     w = window(steps, "type")
@@ -268,14 +300,17 @@ def table(label, r):
     def ok(v, budget):
         return "PASS" if v is not None and v <= budget else "FAIL"
     s = r.get("start_ms")
-    rows.append(("Start to channel list (warm)", "< 1000 ms", f"{s:.0f} ms" if s else "n/a", ok(s, 1000)))
+    a = r.get("start_app_ms")
+    rows.append(("Start to channel list (warm)", "< 1000 ms",
+                 (f"{s:.0f} ms (app: {a:.0f})" if s and a else (f"{s:.0f} ms" if s else "n/a")),
+                 ok(s, 1000)))
     o = r.get("open_ms") or []
     if o:
-        rows.append(("Open a cached channel (5 taps)", "< 150 ms",
+        rows.append(("Open a cached channel (6 taps)", "< 150 ms",
                      f"median {statistics.median(o):.0f}, worst {max(o):.0f} ms", ok(max(o), 150)))
     b = r.get("back_ms") or []
     if b:
-        rows.append(("Tap to response: back to list (5 taps)", "< 100 ms",
+        rows.append(("Tap to response: back to list (6 taps)", "< 100 ms",
                      f"median {statistics.median(b):.0f}, worst {max(b):.0f} ms", ok(max(b), 100)))
     sw = r.get("swipes") or []
     if sw:
@@ -284,14 +319,22 @@ def table(label, r):
         worst = max(x["worst_work_ms"] for x in sw)
         over = sum(x["over_16_7"] for x in sw)
         frames = sum(x["frames"] for x in sw)
-        rows.append(("Scrolling frames (work per frame)", "none > 16.7 ms",
+        rows.append(("Scrolling frames, whole frame (VM draws in software)", "none > 16.7 ms",
                      f"worst {worst:.1f} ms, {over} of {frames} over", ok(worst, 16.7)))
+        wa = max(x["worst_app_ms"] for x in sw)
+        oa = sum(x["app_over_16_7"] for x in sw)
+        rows.append(("Scrolling frames, app part (before drawing)", "none > 16.7 ms",
+                     f"worst {wa:.1f} ms, {oa} of {frames} over", ok(wa, 16.7)))
     fo = r.get("folds") or []
     if fo:
         worst = max(x["worst_work_ms"] for x in fo)
         over = sum(x["over_16_7"] for x in fo)
-        rows.append(("Fold / unfold a category (4 taps)", "none > 16.7 ms",
+        rows.append(("Fold / unfold, whole frame (VM draws in software)", "none > 16.7 ms",
                      f"worst {worst:.1f} ms, {over} over", ok(worst, 16.7)))
+        wa = max(x["worst_app_ms"] for x in fo)
+        oa = sum(x["app_over_16_7"] for x in fo)
+        rows.append(("Fold / unfold, app part (before drawing)", "none > 16.7 ms",
+                     f"worst {wa:.1f} ms, {oa} over", ok(wa, 16.7)))
     else:
         rows.append(("Fold / unfold a category", "none > 16.7 ms", "no categories in this list", "n/a"))
     t = r.get("typing")

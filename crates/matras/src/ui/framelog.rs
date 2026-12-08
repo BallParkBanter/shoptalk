@@ -6,8 +6,9 @@
 //! One line per event on stderr, all times on the monotonic clock in
 //! microseconds (GDK's event times are the same clock in milliseconds):
 //!
-//! * `FL frame <start_us> <end_us> <work_us>`: a frame from its update phase
-//!   to the end of painting; `work_us` is how long the app spent on it.
+//! * `FL frame <start_us> <end_us> <work_us> <app_us> <draw_us>`: a frame
+//!   from its start to the end of painting: all of it, the app's part (up to
+//!   the end of layout) and the drawing (snapshot and render).
 //! * `FL input <kind> <time_us> <x> <y>`: touch-begin, touch-end, press, key.
 //! * `FL mark <time_us> <name>`: the app did something a person waits for.
 //! * `FL scroll <time_us> <name> <value>`: a list moved.
@@ -95,27 +96,33 @@ pub fn attach(window: &impl IsA<gtk::Window>) {
     });
     window.add_controller(input);
 
-    // Frames: from the update phase (where the app's work starts) to the end
-    // of painting.
+    // Frames. GDK's own handlers for each phase were connected before ours,
+    // so ours run after its work in that phase: "before-paint" is the frame's
+    // start, our "layout" handler marks the end of layout (the app's work:
+    // animations, kinetic scrolling, CSS, sizes), and "after-paint" the end of
+    // drawing (snapshot and render, which a VM does in software).
     let attach_clock = move |clock: gtk::gdk::FrameClock| {
         let start = std::rc::Rc::new(Cell::new(0i64));
-        clock.connect_update({
+        let laid = std::rc::Rc::new(Cell::new(0i64));
+        clock.connect_before_paint({
             let start = start.clone();
             move |_| start.set(now_us())
         });
         clock.connect_layout({
-            let start = start.clone();
-            move |_| {
-                if start.get() == 0 {
-                    start.set(now_us());
-                }
-            }
+            let laid = laid.clone();
+            move |_| laid.set(now_us())
         });
         clock.connect_after_paint(move |_| {
             let end = now_us();
             let began = start.replace(0);
             let began = if began == 0 { end } else { began };
-            eprintln!("FL frame {began} {end} {}", end - began);
+            let laid = laid.replace(0).clamp(began, end);
+            eprintln!(
+                "FL frame {began} {end} {} {} {}",
+                end - began,
+                laid - began,
+                end - laid
+            );
         });
     };
     if let Some(clock) = window.frame_clock() {
