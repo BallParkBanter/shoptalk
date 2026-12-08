@@ -460,7 +460,7 @@ fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
         .child(&message_list)
         .build();
     scroller.set_vscrollbar_policy(list_scrollbar_policy(parts.phone.get()));
-    super::framelog::watch_scroll("feed", &scroller.vadjustment());
+    super::framelog::watch_scroll("feed", &scroller);
 
     {
         let adjustment = scroller.vadjustment();

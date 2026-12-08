@@ -40,17 +40,22 @@ pub fn mark(name: &str) {
 
 thread_local! {
     /// The watched lists, so each touch can say where they stood.
-    static WATCHED: std::cell::RefCell<Vec<(&'static str, glib::WeakRef<gtk::Adjustment>)>> =
+    static WATCHED: std::cell::RefCell<Vec<(&'static str, glib::WeakRef<gtk::ScrolledWindow>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Logs a list's scroll position as it moves (one line per change).
-pub fn watch_scroll(name: &'static str, adjustment: &gtk::Adjustment) {
+pub fn watch_scroll(name: &'static str, scroller: &gtk::ScrolledWindow) {
     if !enabled() {
         return;
     }
-    WATCHED.with(|w| w.borrow_mut().push((name, adjustment.downgrade())));
+    WATCHED.with(|w| w.borrow_mut().push((name, scroller.downgrade())));
+    let adjustment = scroller.vadjustment();
+    let on_screen = scroller.downgrade();
     adjustment.connect_value_changed(move |adj| {
+        if !on_screen.upgrade().is_some_and(|s| s.is_mapped()) {
+            return;
+        }
         eprintln!("FL scroll {} {name} {:.0}", now_us(), adj.value());
     });
 }
@@ -105,8 +110,9 @@ pub fn attach(window: &impl IsA<gtk::Window>) {
                 // Where each mapped list stood: at an end, a swipe has
                 // nothing to move.
                 WATCHED.with(|w| {
-                    for (name, adj) in w.borrow().iter() {
-                        if let Some(adj) = adj.upgrade() {
+                    for (name, scroller) in w.borrow().iter() {
+                        if let Some(scroller) = scroller.upgrade().filter(|s| s.is_mapped()) {
+                            let adj = scroller.vadjustment();
                             if adj.page_size() > 0.0 {
                                 eprintln!(
                                     "FL scrollpos {name} {:.0} {:.0} {:.0} {:.0}",

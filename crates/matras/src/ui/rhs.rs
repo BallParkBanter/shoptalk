@@ -219,7 +219,7 @@ impl RightPanel {
             .child(&thread_list)
             .build();
 
-        super::framelog::watch_scroll("thread", &thread_scroller.vadjustment());
+        super::framelog::watch_scroll("thread", &thread_scroller);
         let pinned_to_bottom = Rc::new(RefCell::new(true));
         {
             let pinned = pinned_to_bottom.clone();

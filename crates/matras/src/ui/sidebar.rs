@@ -77,7 +77,7 @@ impl ChannelSidebar {
             .vexpand(true)
             .child(&list)
             .build();
-        super::framelog::watch_scroll("list", &scroller.vadjustment());
+        super::framelog::watch_scroll("list", &scroller);
 
         let title = gtk::Label::builder()
             .ellipsize(gtk::pango::EllipsizeMode::End)
