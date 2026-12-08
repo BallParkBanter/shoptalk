@@ -39,6 +39,7 @@ mod sidebar;
 pub mod sso;
 mod storage;
 mod switcher;
+mod touch_keyboard;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -571,6 +572,22 @@ const COMPLETIONS: usize = 8;
 /// How many messages to pull when a channel is first opened.
 const INITIAL_POSTS: u32 = 60;
 /// "participant" or "participants", for "3 participants".
+/// Whether this device has a touch screen (the Nura phone): asked once, from
+/// the display's default seat.
+pub(crate) fn has_touchscreen() -> bool {
+    thread_local! {
+        static TOUCH: std::cell::OnceCell<bool> = const { std::cell::OnceCell::new() };
+    }
+    TOUCH.with(|t| {
+        *t.get_or_init(|| {
+            std::env::var_os("SHOPTALK_TOUCH").is_some()
+                || gtk::gdk::Display::default()
+                    .and_then(|d| d.default_seat())
+                    .is_some_and(|s| s.capabilities().contains(gtk::gdk::SeatCapabilities::TOUCH))
+        })
+    })
+}
+
 fn participants_word(n: usize) -> &'static str {
     if n == 1 {
         "participant"

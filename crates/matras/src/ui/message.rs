@@ -44,6 +44,17 @@ fn message_text_is_selectable(is_android: bool) -> bool {
     !is_android
 }
 
+/// Whether message text can be selected by dragging over it. Not on a touch
+/// screen (shoptalk #5, #10): a selectable label takes a finger drag for
+/// selecting text, so a drag that started on a message never scrolled, and in
+/// the thread panel, where text fills the width, nothing scrolled at all.
+/// Upstream made the same choice for Android at build time; the Nura phone
+/// is Linux, so it is decided here from the device. On a touch screen,
+/// "Copy Text" is in the long-press menu.
+fn text_selectable() -> bool {
+    message_text_is_selectable(cfg!(target_os = "android") || super::has_touchscreen())
+}
+
 #[cfg(test)]
 fn touch_actions_start_hidden(is_android: bool) -> bool {
     is_android
@@ -953,7 +964,7 @@ fn attachment_card(
             .label(text)
             .xalign(0.0)
             .wrap(true)
-            .selectable(message_text_is_selectable(cfg!(target_os = "android")))
+            .selectable(text_selectable())
             .can_focus(false)
             .build();
         for class in classes {
@@ -1629,7 +1640,7 @@ fn render_block(
         // About the sheet's 270 px bubble at 15 px text.
         .max_width_chars(BUBBLE_CHARS)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .selectable(message_text_is_selectable(cfg!(target_os = "android")))
+        .selectable(text_selectable())
         // Selectable labels select all their text when they take keyboard
         // focus, so the first message would come up highlighted.
         .can_focus(false)
@@ -1748,7 +1759,7 @@ fn table(header: &[String], rows: &[Vec<String>], actions: &MessageActions) -> g
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .width_chars(*width)
                 .max_width_chars(*width)
-                .selectable(message_text_is_selectable(cfg!(target_os = "android")))
+                .selectable(text_selectable())
                 .can_focus(false)
                 .build();
             cell.set_markup(row.get(c).map(String::as_str).unwrap_or_default());
@@ -1803,7 +1814,7 @@ fn table_records(header: &[String], rows: &[Vec<String>], actions: &MessageActio
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .max_width_chars(BUBBLE_CHARS)
-                .selectable(message_text_is_selectable(cfg!(target_os = "android")))
+                .selectable(text_selectable())
                 .can_focus(false)
                 .build();
             let name = header.get(c).map(String::as_str).unwrap_or_default();

@@ -22,6 +22,7 @@ finish-args:
   # The session token lives in the Secret Service, not in a file. Also how the
   # first-start import reads the old app's keyring key (src/nura_import.rs).
   - --talk-name=org.freedesktop.secrets
+  - --talk-name=sm.puri.OSK0
   - --filesystem=xdg-download
   # First-start import: read-only view of the apps this one replaces
   # (branding.env IMPORT_FROM). Never written to.
