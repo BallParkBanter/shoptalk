@@ -85,6 +85,29 @@ def latest_message():
     return posts[-1]["message"] if posts else ""
 
 
+def find_mention():
+    """Where the "@Anton Ivanov" mention is on screen (its teal highlight,
+    Onyx mentionHighlightBg #0D6E6E), as touch coordinates, or None."""
+    shot = "/tmp/sg-shot.png"
+    subprocess.run(["/tmp/mbench/vshot.sh", shot], check=False)
+    try:
+        from PIL import Image
+        im = Image.open(shot).convert("RGB")
+    except Exception:
+        return None
+    px = im.load()
+    hits = [(x, y) for y in range(110, 850, 2) for x in range(0, im.width, 2)
+            if abs(px[x, y][0] - 13) < 12 and abs(px[x, y][1] - 110) < 14 and abs(px[x, y][2] - 110) < 14]
+    if len(hits) < 20:
+        return None
+    # The first highlight from the top; its middle.
+    top = min(y for _, y in hits)
+    band = [(x, y) for x, y in hits if y < top + 24]
+    xs = sorted(x for x, _ in band)
+    ys = sorted(y for _, y in band)
+    return xs[len(xs) // 2], ys[len(ys) // 2]
+
+
 def precheck():
     """The VM's touch service dies with every VM restart (its /tmp is wiped)."""
     if "prw" not in vm("ls -la /tmp/vm-touch.fifo 2>/dev/null"):
@@ -105,6 +128,10 @@ def precheck():
 def run(label, layout):
     L = LAYOUTS[layout]
     precheck()
+    # The same conversation every run: the fake server starts fresh (the
+    # typing test adds a message each run, which moves everything up).
+    here = os.path.dirname(os.path.abspath(__file__))
+    subprocess.run([f"{here}/fake-server.sh"], check=True, capture_output=True)
     # Start from a known list: folded categories are kept on the device, and
     # one left folded moves every row the taps aim at.
     vm(f"rm -f ~/.var/app/{APP}/data/{APP}/folded-categories")
@@ -161,6 +188,27 @@ def run(label, layout):
         time.sleep(2.2)
     step("swipes-end")
 
+    # Swipes that start on a link (an @mention): GTK's link handling used to
+    # take these, so the list did not move and the link opened on release
+    # (shoptalk #16). Back to the bottom first, find the mention, swipe from it.
+    for i in range(3):
+        for _ in range(3):
+            touch("swipe 230 600 230 200 250")
+            time.sleep(0.5)
+        time.sleep(1.5)
+        at = find_mention()
+        if not at:
+            step(f"linkswipe-{i}-notfound")
+            continue
+        mx, my = at
+        step(f"linkswipe-{i}-{mx}-{my}")
+        touch(f"swipe {mx} {my} {mx} {min(my + 260, 840)} 350")
+        time.sleep(2.2)
+        # A profile card left open would block everything after it.
+        vm(f"{ENV}; wtype -k Escape")
+        time.sleep(0.8)
+    step("linkswipes-end")
+
     # Folding a category (0.5 list only).
     if L["fold"]:
         touch(f"tap {L['back'][0]} {L['back'][1]} 80")
@@ -197,6 +245,22 @@ def parse(raw):
     for line in raw.splitlines():
         if not line.startswith("FL "):
             continue
+        # The app and the step labels append to the same file; a line can
+        # come out interleaved. Skip what does not parse.
+        try:
+            parse_line(line, frames, inputs, marks, scrolls, steps)
+        except (ValueError, IndexError):
+            continue
+        if line.startswith("FL launch"):
+            try:
+                launch_us = int(line.split()[2])
+            except (ValueError, IndexError):
+                pass
+    return frames, inputs, marks, scrolls, steps, launch_us
+
+
+def parse_line(line, frames, inputs, marks, scrolls, steps):
+    if True:
         p = line.split()
         if p[1] == "frame":
             # start, end, work, app part, drawing part (older logs: no split)
@@ -211,9 +275,6 @@ def parse(raw):
             scrolls.append((int(p[2]), p[3], float(p[4])))
         elif p[1] == "step":
             steps.append((int(p[2]), p[3]))
-        elif p[1] == "launch":
-            launch_us = int(p[2])
-    return frames, inputs, marks, scrolls, steps, launch_us
 
 
 def window(steps, name, nxt_prefix=None):
@@ -324,6 +385,18 @@ def grade(raw, text, got, layout):
                            "worst_gap_ms": max(gaps) if gaps else 0})
     out["swipes"] = swipes
 
+    links = []
+    for t, n in steps:
+        if n.startswith("linkswipe-"):
+            a, b = window(steps, n)
+            if n.endswith("notfound"):
+                links.append({"step": n, "found": False, "moved": False})
+                continue
+            moved = any(name == "feed" for ts, name, v in scrolls if a <= ts < b)
+            opened = any(n2 == "channel-select" for ts, n2 in marks if a <= ts < b)
+            links.append({"step": n, "found": True, "moved": moved})
+    out["link_swipes"] = links
+
     folds = []
     for t, n in steps:
         if n.startswith("fold-"):
@@ -388,6 +461,13 @@ def table(label, r):
         oa = sum(x["app_over_16_7"] for x in sw)
         rows.append(("Scrolling frames, app part (before drawing)", "none > 16.7 ms",
                      f"worst {wa:.1f} ms, {oa} of {frames} over", ok(wa, 16.7)))
+    ls = r.get("link_swipes") or []
+    if ls:
+        found = [x for x in ls if x["found"]]
+        moved = sum(1 for x in found if x["moved"])
+        rows.append(("Swipes starting on an @mention link", "all scroll",
+                     f"{moved} of {len(found)}" + ("" if len(found) == len(ls) else f" ({len(ls)-len(found)} link not found)"),
+                     "PASS" if found and moved == len(found) else "FAIL"))
     fo = r.get("folds") or []
     if fo:
         worst = max(x["worst_work_ms"] for x in fo)
