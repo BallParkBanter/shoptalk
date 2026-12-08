@@ -1066,6 +1066,11 @@ Mentions: @lena, @anton and @here, channel ~general, tag #release, emoji :tada: 
 Last line after a rule.";
     app.add_post(DEV, SARA, md, "");
     app.add_post(DEV, LENA, ":tada:", "");
+    // A long code block: the Mattermost app folds it to 4 lines (shoptalk #13).
+    let long: String = (1..=12)
+        .map(|n| format!("step {n}: check the build\n"))
+        .collect();
+    app.add_post(DEV, SARA, &format!("Full log:\n```text\n{long}```"), "");
 
     let base = std::env::var("MM_IMAGE_BASE")
         .or_else(|_| std::env::var("MM_TESTSERVER_ADDR"))

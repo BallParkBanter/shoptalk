@@ -460,3 +460,10 @@ button.mm-send.empty {
   color: #E3E4E8;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
 }
+/* "+N more lines" under a folded code block (shoptalk #13). */
+.code-more {
+  color: #5D89EA;
+  font-size: 13px;
+  padding: 2px 4px;
+  min-height: 0;
+}
