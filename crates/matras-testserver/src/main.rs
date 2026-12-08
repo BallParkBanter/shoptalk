@@ -45,6 +45,67 @@ const TEAM: &str = "tttttttttttttttttttttttcor";
 const GENERAL: &str = "cccccccccccccccccccccgener";
 const DEV: &str = "ccccccccccccccccccccccdeve";
 const DM_LENA: &str = "cccccccccccccccccccccdmlen";
+// shoptalk #14: enough channels to fill the Mattermost-style list: a private
+// favorite, two custom categories, a muted channel, a draft, more DMs.
+const SITE: &str = "ccccccccccccccccccccccsite";
+const RELEASE: &str = "cccccccccccccccccccccrelea";
+const RANDOM: &str = "cccccccccccccccccccccrando";
+const FIELD: &str = "cccccccccccccccccccccfield";
+const SEERR: &str = "cccccccccccccccccccccseerr";
+const DM_MIKK: &str = "cccccccccccccccccccccdmmik";
+const DM_SARA: &str = "cccccccccccccccccccccdmsar";
+
+/// The hand-written extra channels: id, name, display name, type, total
+/// messages, unread, mentions, muted.
+const EXTRA: &[(&str, &str, &str, &str, i64, i64, i64, bool)] = &[
+    (SITE, "site-photos", "📷 Site photos", "O", 8, 2, 0, false),
+    (
+        RELEASE,
+        "release-plan",
+        "📋 Release plan",
+        "P",
+        5,
+        0,
+        0,
+        false,
+    ),
+    (RANDOM, "random", "Random", "O", 9, 3, 0, true),
+    (FIELD, "field-notes", "Field notes", "O", 4, 0, 0, false),
+    (
+        SEERR,
+        "seerr-requests",
+        "🎬 Seerr requests",
+        "O",
+        3,
+        1,
+        0,
+        false,
+    ),
+];
+
+fn extra(
+    channel_id: &str,
+) -> Option<&'static (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    i64,
+    i64,
+    i64,
+    bool,
+)> {
+    EXTRA.iter().find(|e| e.0 == channel_id)
+}
+
+fn dm_peer(channel_id: &str) -> Option<&'static str> {
+    match channel_id {
+        DM_LENA => Some(LENA),
+        DM_MIKK => Some(MIKK),
+        DM_SARA => Some(SARA),
+        _ => None,
+    }
+}
 /// Stands in for the seeded thread's root id in the colleague bot's script.
 const THREAD: &str = "<thread>";
 
@@ -192,7 +253,7 @@ impl App {
             json!({
                 // The real server sends the post as a JSON *string*.
                 "post": serde_json::to_string(post).unwrap(),
-                "channel_type": if channel_id == DM_LENA { "D" } else { "O" },
+                "channel_type": if dm_peer(&channel_id).is_some() { "D" } else { "O" },
                 "channel_display_name": channel_name(&channel_id),
                 "channel_name": channel_id,
                 "sender_name": username(user_id),
@@ -215,6 +276,12 @@ fn username(user_id: &str) -> &'static str {
 }
 
 fn channel_name(channel_id: &str) -> String {
+    if let Some(e) = extra(channel_id) {
+        return e.2.to_string();
+    }
+    if dm_peer(channel_id).is_some() {
+        return String::new();
+    }
     match channel_id {
         DEV => "Development".to_string(),
         DM_LENA => String::new(),
@@ -276,6 +343,23 @@ fn user(user_id: &str) -> Value {
 }
 
 fn channel(channel_id: &str) -> Value {
+    if let Some(&(id, name, display, kind, total, _, _, _)) = extra(channel_id) {
+        return json!({
+            "id": id, "create_at": 1_700_000_000_000i64, "update_at": 1_700_000_000_000i64,
+            "delete_at": 0, "team_id": TEAM, "type": kind, "display_name": display,
+            "name": name, "header": "", "purpose": "", "last_post_at": now() - 3_600_000,
+            "total_msg_count": total, "total_msg_count_root": total, "creator_id": SARA,
+        });
+    }
+    if let Some(peer) = dm_peer(channel_id).filter(|_| channel_id != DM_LENA) {
+        return json!({
+            "id": channel_id, "create_at": 1_700_000_000_000i64, "update_at": 1_700_000_000_000i64,
+            "delete_at": 0, "team_id": "", "type": "D", "display_name": "",
+            "name": format!("{ME}__{peer}"), "header": "", "purpose": "",
+            "last_post_at": now() - if peer == MIKK { 7_200_000 } else { 86_400_000 },
+            "total_msg_count": 2, "total_msg_count_root": 2, "creator_id": peer,
+        });
+    }
     if let Some(n) = filler_index(channel_id) {
         return json!({
             "id": channel_id,
@@ -335,7 +419,11 @@ fn membership(channel_id: &str, unread: i64, mentions: i64) -> Value {
         "mention_count": mentions,
         "mention_count_root": mentions,
         "urgent_mention_count": 0,
-        "notify_props": {},
+        "notify_props": if extra(channel_id).is_some_and(|e| e.7) {
+            json!({"mark_unread": "mention"})
+        } else {
+            json!({})
+        },
         "last_update_at": now(),
         "scheme_admin": false,
     })
@@ -405,6 +493,9 @@ async fn my_team_members() -> Json<Value> {
 
 async fn my_channels() -> Json<Value> {
     let mut out = vec![channel(GENERAL), channel(DEV), channel(DM_LENA)];
+    out.extend(EXTRA.iter().map(|e| channel(e.0)));
+    out.push(channel(DM_MIKK));
+    out.push(channel(DM_SARA));
     out.extend((0..filler_count()).map(|n| channel(&filler_id(n))));
     Json(Value::Array(out))
 }
@@ -414,7 +505,10 @@ async fn my_channel_members() -> Json<Value> {
         membership(GENERAL, 0, 0),
         membership(DEV, 4, 1),
         membership(DM_LENA, 1, 0),
+        membership(DM_MIKK, 0, 0),
+        membership(DM_SARA, 0, 0),
     ];
+    out.extend(EXTRA.iter().map(|e| membership(e.0, e.5, e.6)));
     // Not all alike: a few carry mentions and a few are already read, so the
     // sidebar has badges, dots and plain rows to redraw rather than one shape.
     out.extend((0..filler_count()).map(|n| {
@@ -428,19 +522,37 @@ async fn my_channel_members() -> Json<Value> {
 }
 
 async fn categories() -> Json<Value> {
-    let mut channels = vec![GENERAL.to_string(), DEV.to_string()];
+    let mut channels = vec![GENERAL.to_string(), FIELD.to_string(), RANDOM.to_string()];
     channels.extend((0..filler_count()).map(filler_id));
     Json(json!({
         "categories": [
+            {"id": "fav_cat", "user_id": ME, "team_id": TEAM, "sort_order": 0,
+             "sorting": "alpha", "type": "favorites", "display_name": "Favorites",
+             "muted": false, "collapsed": false, "channel_ids": [DEV, RELEASE]},
+            {"id": "crew_cat", "user_id": ME, "team_id": TEAM, "sort_order": 5,
+             "sorting": "alpha", "type": "custom", "display_name": "Site crew",
+             "muted": false, "collapsed": false, "channel_ids": [SITE]},
             {"id": "channels_cat", "user_id": ME, "team_id": TEAM, "sort_order": 10,
              "sorting": "alpha", "type": "channels", "display_name": "Channels",
              "muted": false, "collapsed": false, "channel_ids": channels},
+            {"id": "apps_cat", "user_id": ME, "team_id": TEAM, "sort_order": 15,
+             "sorting": "alpha", "type": "custom", "display_name": "Apps",
+             "muted": false, "collapsed": false, "channel_ids": [SEERR]},
             {"id": "dm_cat", "user_id": ME, "team_id": TEAM, "sort_order": 20,
              "sorting": "recent", "type": "direct_messages", "display_name": "Direct Messages",
-             "muted": false, "collapsed": false, "channel_ids": [DM_LENA]}
+             "muted": false, "collapsed": false, "channel_ids": [DM_LENA, DM_MIKK, DM_SARA]}
         ],
-        "order": ["channels_cat", "dm_cat"]
+        "order": ["fav_cat", "crew_cat", "channels_cat", "apps_cat", "dm_cat"]
     }))
+}
+
+/// One saved draft, so the Drafts row has something to count (shoptalk #14).
+async fn drafts() -> Json<Value> {
+    Json(json!([{
+        "create_at": now() - 600_000, "update_at": now() - 600_000, "user_id": ME,
+        "channel_id": FIELD, "root_id": "", "message": "Pour schedule for Thursday:",
+        "file_ids": [], "props": {}
+    }]))
 }
 
 fn post_list(app: &App, filter: impl Fn(&Value) -> bool) -> Value {
@@ -1216,6 +1328,7 @@ async fn main() {
     let api = Router::new()
         .route("/users/login", post(login))
         .route("/teams/{team}/commands/autocomplete", get(commands))
+        .route("/users/me/teams/{team}/drafts", get(drafts))
         .route("/users/logout", post(empty_object))
         .route("/config/client", get(client_config))
         .route("/license/client", get(empty_object))

@@ -19,6 +19,7 @@ mod bench;
 mod browser;
 mod call_dock;
 
+mod channel_list;
 mod chat;
 mod composer;
 mod dialogs;
@@ -711,6 +712,11 @@ enum Action {
     ReplyInThread(String),
     /// Show the mentions and threads inbox.
     OpenInbox,
+    /// The inbox on one of its tabs: "mentions", "threads" or "saved"
+    /// (the channel list's tabs and Threads row, shoptalk #14).
+    OpenInboxTab(String),
+    /// The AI agent's conversation (the Agents row).
+    OpenAgents,
     CloseRightPanel,
     /// Toggle our own reaction: post id, emoji name.
     ToggleReaction(String, String),
@@ -1471,6 +1477,7 @@ fn build_session_ui(
     ));
 
     // --- pane 1: channels, with the team switcher in its header
+    let avatars = Avatars::new(state.borrow().client.clone());
     let channels = Rc::new(ChannelSidebar::new(
         {
             let tx = tx.clone();
@@ -1492,8 +1499,14 @@ fn build_session_ui(
         },
         {
             let tx = tx.clone();
+            move |tab: &'static str| {
+                let _ = tx.send_blocking(Action::OpenInboxTab(tab.to_string()));
+            }
+        },
+        {
+            let tx = tx.clone();
             move || {
-                let _ = tx.send_blocking(Action::OpenInbox);
+                let _ = tx.send_blocking(Action::OpenAgents);
             }
         },
         {
@@ -1509,6 +1522,7 @@ fn build_session_ui(
             }
         },
         dock.widget.upcast_ref(),
+        &avatars,
     ));
 
     let chat_page = adw::NavigationPage::builder()
@@ -1620,8 +1634,6 @@ fn build_session_ui(
         .child(&video_overlay)
         .build();
     toasts.set_child(Some(&bin));
-
-    let avatars = Avatars::new(state.borrow().client.clone());
 
     let ui = Rc::new(Ui {
         window: window.clone(),
@@ -6340,6 +6352,16 @@ impl Ui {
                 }
             }
             Action::OpenInbox => self.open_inbox(),
+            Action::OpenInboxTab(tab) => {
+                self.open_inbox();
+                self.right.show_tab(&tab);
+            }
+            Action::OpenAgents => {
+                let bot = self.state.borrow().bots.first().map(|b| b.id.clone());
+                if let Some(user_id) = bot {
+                    self.open_direct_message(user_id);
+                }
+            }
             Action::CloseRightPanel => {
                 self.right.set_mode(PanelMode::Hidden);
                 self.overlay.set_show_sidebar(false);
