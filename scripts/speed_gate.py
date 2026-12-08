@@ -188,26 +188,7 @@ def run(label, layout):
         time.sleep(2.2)
     step("swipes-end")
 
-    # Swipes that start on a link (an @mention): GTK's link handling used to
-    # take these, so the list did not move and the link opened on release
-    # (shoptalk #16). Back to the bottom first, find the mention, swipe from it.
-    for i in range(3):
-        for _ in range(3):
-            touch("swipe 230 600 230 200 250")
-            time.sleep(0.5)
-        time.sleep(1.5)
-        at = find_mention()
-        if not at:
-            step(f"linkswipe-{i}-notfound")
-            continue
-        mx, my = at
-        step(f"linkswipe-{i}-{mx}-{my}")
-        touch(f"swipe {mx} {my} {mx} {min(my + 260, 840)} 350")
-        time.sleep(2.2)
-        # A profile card left open would block everything after it.
-        vm(f"{ENV}; wtype -k Escape")
-        time.sleep(0.8)
-    step("linkswipes-end")
+
 
     # Folding a category (0.5 list only).
     if L["fold"]:
@@ -233,6 +214,32 @@ def run(label, layout):
     vm(f"{ENV}; wtype '{text}'; sleep 0.5; wtype -k Return")
     time.sleep(2.5)
     step("type-end")
+    # Swipes that start on a link (an @mention): GTK's link handling used to
+    # take these, so the list did not move and the link opened on release
+    # (shoptalk #16). Last in the run: an old build fails here by opening a
+    # profile card, which would get in the way of anything after it.
+    for i in range(3):
+        at = None
+        for _ in range(4):
+            at = find_mention()
+            if at and 160 < at[1] < 600:
+                break
+            # Not in a good place: bring older messages down a little.
+            touch("swipe 230 400 230 560 300")
+            time.sleep(1.8)
+            at = None
+        if not at:
+            step(f"linkswipe-{i}-notfound")
+            continue
+        mx, my = at
+        step(f"linkswipe-{i}-{mx}-{my}")
+        touch(f"swipe {mx} {my} {mx} {min(my + 240, 840)} 350")
+        time.sleep(2.2)
+        # And back up the same way, from plain space at the right edge.
+        touch(f"swipe 440 {min(my + 240, 840)} 440 {my} 350")
+        time.sleep(2.2)
+    step("linkswipes-end")
+
     got = latest_message()
     stop()
     raw = vm(f"cat {LOG}")

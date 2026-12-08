@@ -376,7 +376,7 @@ pub fn build(
             .valign(gtk::Align::Start)
             .build();
         avatars.apply(&avatar, &author_id, &author_name);
-        let avatar = super::profile::with_presence(&avatar, presence);
+        let avatar = super::profile::with_live_presence(&avatar, &author_id, presence);
 
         // The avatar is the profile affordance, as it is in every Mattermost
         // client — so it has to look and behave like a button.
