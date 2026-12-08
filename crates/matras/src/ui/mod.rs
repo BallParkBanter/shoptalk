@@ -6847,7 +6847,11 @@ impl Ui {
                     // A slow fetch can lose the race to a click elsewhere —
                     // only steal focus into the reply box if the panel is
                     // still showing the thread this answer is for.
-                    if ui.right.mode() == PanelMode::Thread(root_id) {
+                    // Not on a phone (shoptalk #10): the keyboard would come up
+                    // over half the thread you came to read, as the channel's
+                    // composer used to (homefront3). A tap on the reply box
+                    // types into it.
+                    if ui.right.mode() == PanelMode::Thread(root_id) && !ui.split.is_collapsed() {
                         ui.right.focus_composer();
                     }
                 }
