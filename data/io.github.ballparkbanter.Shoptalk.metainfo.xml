@@ -42,6 +42,11 @@
   </supports>
 
   <releases>
+    <release version="0.5.3" date="2026-12-08">
+      <description>
+        <p>No stutter on the first swipe after opening a conversation: a person going online or away no longer redraws all of their messages, only the dot on their picture changes.</p>
+      </description>
+    </release>
     <release version="0.5.2" date="2026-12-08">
       <description>
         <p>The channel list's tab bar is fully solid: nothing under it shows through.</p>
