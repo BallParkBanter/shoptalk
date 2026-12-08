@@ -919,6 +919,7 @@ fn seed(app: &App) -> String {
     }
 
     seed_images(app);
+    seed_markdown(app);
 
     let root = app.add_post(
         DEV,
@@ -1045,6 +1046,53 @@ fn seed_images(app: &App) {
         json!({"images": {url.clone(): {"width": 640, "height": 360, "format": "jpeg", "frame_count": 0}}}),
         vec![],
     );
+}
+
+/// One post with every Markdown feature a Mattermost client draws (shoptalk #13), written the
+/// way the ClaudeCast bots write, and one message attachment like Seerr's (shoptalk #15).
+fn seed_markdown(app: &App) {
+    let md = "## Build report\n\
+**Bold**, *italic*, ~~struck~~, `inline code` and a [link](https://example.org/docs).\n\
+Mentions: @lena and @here, channel ~general, tag #release, emoji :tada: :thumbsup:\n\n\
+### Steps\n\
+1. Pull the branch\n\
+2. Run the tests\n   - unit\n   - replay\n\
+3. Ship\n\n\
+- one\n- two\n\n\
+> A quoted line from the review.\n> And its second line.\n\n\
+```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n\
+| Step | Status |\n| --- | --- |\n| Build | Done |\n| Tests | 215 passed |\n\n\
+---\n\
+Last line after a rule.";
+    app.add_post(DEV, SARA, md, "");
+    app.add_post(DEV, LENA, ":tada:", "");
+
+    let base = std::env::var("MM_IMAGE_BASE")
+        .or_else(|_| std::env::var("MM_TESTSERVER_ADDR"))
+        .unwrap_or_else(|_| "127.0.0.1:8065".to_string());
+    let p = app.add_post(DEV, MIKK, "", "");
+    let id = p["id"].clone();
+    let mut db = app.db.lock().unwrap();
+    if let Some(post) = db.posts.iter_mut().find(|x| x.v["id"] == id) {
+        post.v["props"] = json!({
+            "from_bot": "true",
+            "attachments": [{
+                "color": "#9B5DE5",
+                "pretext": "New request",
+                "title": "Made-up Movie (2025)",
+                "title_link": "https://example.org/movie/1",
+                "text": "A film about a radio on a job site. :film_frames:",
+                "fields": [
+                    {"title": "Requested By:", "value": "Lena Petrova", "short": true},
+                    {"title": "Status:", "value": "Pending approval", "short": true},
+                    {"title": "Note:", "value": "Please add the 4K version if there is one.", "short": false}
+                ],
+                "thumb_url": format!("http://{base}/static/poster.jpg"),
+                "footer": "Seerr",
+                "ts": 1_765_000_000
+            }]
+        });
+    }
 }
 
 /// Posts every few seconds so live updates are visible with one client open.
