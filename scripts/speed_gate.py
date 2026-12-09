@@ -88,6 +88,28 @@ def latest_message():
     return posts[-1]["message"] if posts else ""
 
 
+def find_send():
+    """Where the blue Send button is (lit #1C58D9 once there is text), as
+    touch coordinates, or None. It moves with the on-screen keyboard."""
+    shot = "/tmp/sg-send.png"
+    subprocess.run(VM + ["export XDG_RUNTIME_DIR=/run/user/10000 WAYLAND_DISPLAY=wayland-0; "
+                         "grim /tmp/sg-shot.png"], check=False, capture_output=True)
+    subprocess.run(["scp", "-P", "2223", "-q", "bobray@127.0.0.1:/tmp/sg-shot.png", shot], check=False)
+    try:
+        from PIL import Image
+        im = Image.open(shot).convert("RGB")
+    except Exception:
+        return None
+    px = im.load()
+    hits = [(x, y) for y in range(200, im.height, 2) for x in range(im.width // 2, im.width, 2)
+            if abs(px[x, y][0] - 28) < 14 and abs(px[x, y][1] - 88) < 16 and abs(px[x, y][2] - 217) < 20]
+    if len(hits) < 30:
+        return None
+    xs = sorted(x for x, _ in hits)
+    ys = sorted(y for _, y in hits)
+    return xs[len(xs) // 2], ys[len(ys) // 2]
+
+
 def find_replies():
     """Where the "42 replies" link is on screen (link blue #5D89EA, the only
     blue text in the gate's conversation), as touch coordinates, or None."""
@@ -299,7 +321,8 @@ def run(label, layout):
     time.sleep(0.5)
     # Sent with the Send button, as on the phone: with the on-screen keyboard
     # up, Enter is a new line since 0.6.2 (shoptalk #26).
-    sx, sy = L.get("send", (390, 626))
+    sx, sy = find_send() or L.get("send", (390, 626))
+    step(f"send-at-{sx}-{sy}")
     touch(f"tap {sx} {sy} 80")
     time.sleep(2.5)
     step("type-end")
