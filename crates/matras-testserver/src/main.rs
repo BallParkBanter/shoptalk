@@ -15,7 +15,7 @@
 //! few seconds so live updates are visible without a second client, and every
 //! fifth of those goes into the seeded thread.
 //!
-//! Seeding and behaviour come from the environment: `MM_HISTORY`,
+//! Seeding and behavior come from the environment: `MM_HISTORY`,
 //! `MM_CHANNELS`, `MM_THREAD_REPLIES`, `MM_BOT_SECONDS`, `MM_TESTSERVER_ADDR`,
 //! and `MM_DUPLICATE_POSTS=1` to send every `posted` event twice.
 
@@ -759,7 +759,7 @@ async fn statuses(Json(ids): Json<Vec<String>>) -> Json<Value> {
     ))
 }
 
-/// A flat colour per user, so "the right avatar for the right person" is
+/// A flat color per user, so "the right avatar for the right person" is
 /// verifiable at a glance.
 /// A picture to show for a fake file or link: a sky-blue field with a sun, `w` x `h`, as JPEG.
 /// Different files get different hues, so a picture that shows the wrong file is visible.
@@ -827,7 +827,7 @@ async fn user_image(Path(user_id): Path<String>) -> Response {
     };
     let mut img = image::RgbImage::new(128, 128);
     for (x, y, px) in img.enumerate_pixels_mut() {
-        // A diagonal band makes it obvious this is a real image, not a colour
+        // A diagonal band makes it obvious this is a real image, not a color
         // block the client painted itself.
         let band = ((x + y) / 16) % 2 == 0;
         let scale = if band { 1.0 } else { 0.82 };
@@ -1056,7 +1056,7 @@ fn seed(app: &App) -> String {
         "@lena did the new icons land?",
         "```\n$ cargo test --release\ntest result: ok. 215 passed; 0 failed\n```",
         "Thanks, looks good to me :thumbsup:",
-        "I read through the thread again and I think we should keep the old behaviour for desktop and only change it on phones, where the header is too narrow for three buttons and the title. Happy to be told otherwise.",
+        "I read through the thread again and I think we should keep the old behavior for desktop and only change it on phones, where the header is too narrow for three buttons and the title. Happy to be told otherwise.",
         "Link for later: https://example.org/articles/how-we-cut-startup-time-in-half",
         "*Reminder:* standup is at 10:15 tomorrow, not 10:00.",
         "ok",

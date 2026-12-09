@@ -99,7 +99,7 @@ pub async fn summarise_thread(client: &Client, post_id: &str) -> Result<Analysis
         .post_url(
             &client.plugin_url(PLUGIN_ID, &format!("/post/{post_id}/analyze")),
             Some(&body),
-            "summarise thread",
+            "summarize thread",
         )
         .await
 }
@@ -116,7 +116,7 @@ pub async fn summarise_unreads(client: &Client, channel_id: &str) -> Result<Anal
         .post_url(
             &client.plugin_url(PLUGIN_ID, &format!("/channel/{channel_id}/interval")),
             Some(&body),
-            "summarise unreads",
+            "summarize unreads",
         )
         .await
 }

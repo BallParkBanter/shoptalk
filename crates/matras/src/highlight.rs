@@ -1,9 +1,9 @@
-//! Code colours for code blocks (shoptalk #19), as Pango markup.
+//! Code colors for code blocks (shoptalk #19), as Pango markup.
 //!
-//! The Mattermost app colours code with highlight.js in the theme's code
+//! The Mattermost app colors code with highlight.js in the theme's code
 //! theme; the Indigo theme's is Solarized Dark. This is a small lexer, not
 //! highlight.js: comments, strings, numbers, keywords, types and calls, which
-//! is what makes the colours in a chat code block. It runs once per post
+//! is what makes the colors in a chat code block. It runs once per post
 //! version (the feed keeps built rows), and is linear in the text.
 
 /// Solarized Dark, as highlight.js's `solarized-dark` theme uses it.
@@ -110,9 +110,9 @@ fn escape(s: &str) -> String {
     gtk::glib::markup_escape_text(s).to_string()
 }
 
-fn span(out: &mut String, colour: &str, text: &str) {
+fn span(out: &mut String, color: &str, text: &str) {
     out.push_str("<span foreground=\"");
-    out.push_str(colour);
+    out.push_str(color);
     out.push_str("\">");
     out.push_str(&escape(text));
     out.push_str("</span>");
@@ -222,7 +222,7 @@ pub fn line(language: &str, text: &str, in_block: &mut bool) -> String {
             }
             let word: String = chars[i..j].iter().collect();
             let next = chars.get(j).copied();
-            let colour = if KEYWORDS.contains(&word.as_str()) {
+            let color = if KEYWORDS.contains(&word.as_str()) {
                 Some(KEYWORD)
             } else if next == Some('!') {
                 Some(META)
@@ -236,10 +236,10 @@ pub fn line(language: &str, text: &str, in_block: &mut bool) -> String {
             } else {
                 None
             };
-            match colour {
-                Some(colour) => {
+            match color {
+                Some(color) => {
                     flush(&mut out, &mut plain_run);
-                    span(&mut out, colour, &word);
+                    span(&mut out, color, &word);
                 }
                 None => plain_run.push_str(&word),
             }
@@ -254,7 +254,7 @@ pub fn line(language: &str, text: &str, in_block: &mut bool) -> String {
 }
 
 /// Lines of code as markup, numbered the way the Mattermost app numbers a
-/// block of more than one line: "1." in the text colour at 75 %.
+/// block of more than one line: "1." in the text color at 75 %.
 pub fn block(language: &str, lines: &[&str], numbered: bool, first: usize) -> String {
     let digits = (first + lines.len()).to_string().len();
     let mut in_block = false;
@@ -280,7 +280,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keywords_strings_and_comments_get_colours() {
+    fn keywords_strings_and_comments_get_colors() {
         let mut b = false;
         let m = line("rust", "fn main() { let s = \"hi\"; } // done", &mut b);
         assert!(m.contains(&format!("<span foreground=\"{KEYWORD}\">fn</span>")));

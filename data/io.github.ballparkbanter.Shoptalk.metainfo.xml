@@ -42,6 +42,11 @@
   </supports>
 
   <releases>
+    <release version="0.6.4" date="2026-12-09">
+      <description>
+        <p>Text in the channel list and messages is a little heavier, and the team name uses the Figtree font, as in the approved design. American spellings throughout (Summarize, Canceled, Favorites).</p>
+      </description>
+    </release>
     <release version="0.6.3" date="2026-12-09">
       <description>
         <p>The channel list shows the server's name under the team, keeps the open channel tinted and fades out above the tab bar, as in the approved design. The message box has the Mattermost app's spacing.</p>
@@ -54,7 +59,7 @@
     </release>
     <release version="0.6.1" date="2026-12-09">
       <description>
-        <p>Back from a thread leaves the keyboard down. An empty conversation says where it begins instead of showing a grey shape.</p>
+        <p>Back from a thread leaves the keyboard down. An empty conversation says where it begins instead of showing a gray shape.</p>
       </description>
     </release>
     <release version="0.6.0" date="2026-12-08">
@@ -104,7 +109,7 @@
     </release>
     <release version="0.4.0" date="2026-12-07">
       <description>
-        <p>Mattermost's colours: blue buttons and links, your own messages in dark navy, Mattermost's online and away colours, and its green Join button for calls.</p>
+        <p>Mattermost's colors: blue buttons and links, your own messages in dark navy, Mattermost's online and away colors, and its green Join button for calls.</p>
       </description>
     </release>
     <release version="0.3.5" date="2026-12-07">

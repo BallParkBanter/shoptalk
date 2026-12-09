@@ -1,11 +1,11 @@
-/* Shoptalk: the Homefront look (shoptalk #2) in Mattermost's colours (shoptalk #6, Bo chose
+/* Shoptalk: the Homefront look (shoptalk #2) in Mattermost's colors (shoptalk #6, Bo chose
    option B: own messages in Denim). Loaded after style.css.
    Every number here comes from the approved sheet,
    ~/homefront-gallery/mockups/2026-12-06-matras/sheet.html, as listed in
    docs/mockup-specs/channel-list.md and chat.md. Upstream's style.css is not
    edited, so upstream merges stay clean. */
 
-/* ── colours ─────────────────────────────────────────────────────────── */
+/* ── colors ─────────────────────────────────────────────────────────── */
 @define-color window_bg_color #000000;
 @define-color view_bg_color #000000;
 @define-color sidebar_bg_color #000000;
@@ -143,7 +143,7 @@ menubutton.new-button > button {
   background-color: #4A7CE8;
 }
 
-/* Tiles: the sheet's colours, "#" in white. */
+/* Tiles: the sheet's colors, "#" in white. */
 .channel-tile {
   color: #ffffff;
   font-weight: 700;
@@ -424,7 +424,7 @@ button.mm-send.empty {
 }
 
 /* shoptalk #15: a webhook card as the official app draws one: a bordered
-   box with the sender's colour down the left and a poster at the right. */
+   box with the sender's color down the left and a poster at the right. */
 .attachment-card {
   border: 1px solid rgba(227, 228, 232, 0.16);
   border-radius: 4px;
@@ -517,7 +517,7 @@ listview.cl-under-tabs { padding-bottom: 92px; }
 /* ── shoptalk #19: posts as the Mattermost app draws them ───────────────
    mattermost-mobile post_list/post: 16 px side padding, 32 px picture and
    10 px gap, name Body 200 SemiBold, time Body 75 at 50 %, message Body 200
-   (16/24). Colours: Bo's Indigo theme (centerChannelColor #DDDFE4, links
+   (16/24). Colors: Bo's Indigo theme (centerChannelColor #DDDFE4, links
    #5D89EA, buttonBg #4A7CE8, newMessageSeparator #81A3EF); the background
    stays Shoptalk's black (shoptalk #6). No bubbles, your own posts included. */
 .message-row { padding: 0 16px; color: #DDDFE4; }
@@ -577,3 +577,18 @@ listview.cl-under-tabs { padding-bottom: 92px; }
 .composer-row.mm-composer { padding: 18px 8px 7px 8px; border-spacing: 0; }
 .mm-composer .chat-container { min-height: 36px; }
 .mm-composer .composer-actions { min-height: 36px; }
+
+/* shoptalk #27: weights. Measured on Bo's phone against the approved #14
+   mockup, sizes matched but strokes carried ~10% less ink: GTK draws a weight
+   lighter than the mockup's browser did. One step up throughout (Adwaita Sans
+   is variable, so 450 is a real weight). Figtree Bold now ships with the app. */
+.cl-row { font-weight: 450; }
+.cl-row.cl-bold, .cl-row.cl-bold .cl-name, .cl-row.cl-active { font-weight: 800; }
+.cl-row.cl-header, .cl-row.cl-group { font-weight: 800; }
+.cl-server { font-weight: 800; }
+.cl-find, .cl-find label { font-weight: 450; }
+.cl-row .cl-count { font-weight: 600; }
+.message-row .author-button, .message-row .author-button label { font-weight: 700; }
+.message-row .post-message .message-body,
+.message-row .post-message label.message-body,
+.message-row .attachment-card .message-body { font-weight: 450; }

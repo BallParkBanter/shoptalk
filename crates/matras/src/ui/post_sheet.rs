@@ -5,7 +5,7 @@
 //! Order and labels follow mattermost-mobile `app/screens/post_options`:
 //! the reaction bar, Reply, Mark as Unread, Copy Link, Save, Copy Text, Pin to
 //! Channel, Edit, Delete. Shoptalk's own extras (Forward, Remind, Edit
-//! History, Summarise, Move Thread) come after them, so nothing is lost.
+//! History, Summarize Thread, Move Thread) come after them, so nothing is lost.
 
 use adw::prelude::*;
 use mattermost_api::models::Post;
@@ -302,7 +302,7 @@ pub fn post_options(anchor: &gtk::Widget, p: PostSheet) {
             &content,
             &dialog,
             "format-justify-left-symbolic",
-            "Summarise Thread",
+            "Summarize Thread",
             false,
             act(PostAction::Summarise),
         );
@@ -379,7 +379,7 @@ pub fn code_title(language: &str) -> String {
 }
 
 /// A tap on a code block: the whole block full screen, numbered and
-/// coloured, with a copy button in the header (the app copies from here by
+/// colored, with a copy button in the header (the app copies from here by
 /// selecting; the button is the same action in one tap).
 pub fn code_view(anchor: &gtk::Widget, code: &str, language: &str) {
     let dialog = adw::Dialog::builder()

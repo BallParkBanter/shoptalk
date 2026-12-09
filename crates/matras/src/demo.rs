@@ -130,7 +130,7 @@ pub fn state() -> SharedState {
     st.categories = OrderedSidebarCategories {
         order: vec!["cat-fav".into(), "cat-chan".into(), "cat-dm".into()],
         categories: vec![
-            category("cat-fav", "Favourites", CategoryType::Favorites, &["c-dev"]),
+            category("cat-fav", "Favorites", CategoryType::Favorites, &["c-dev"]),
             category(
                 "cat-chan",
                 "Channels",
@@ -245,7 +245,7 @@ fn dev_channel_feed() -> ChannelFeed {
             "p-1",
             "c-dev",
             "u-lena",
-            "Pushed the SFU reconnect fix — the signalling lock was being taken on the first negotiation, which deadlocked against the server's own 10s wait.",
+            "Pushed the SFU reconnect fix — the signaling lock was being taken on the first negotiation, which deadlocked against the server's own 10s wait.",
             BASE - 26 * 3_600_000,
         ),
         post(
@@ -393,7 +393,7 @@ fn dev_channel_feed() -> ChannelFeed {
         "p-table",
         "c-dev",
         "u-mikk",
-        "Release checklist:\n\n### P1 — must ship\n\n| Priority | Change | Basis | Ticket | Status |\n| --- | --- | --- | --- | --- |\n| P1 (1) | Composer shared by channel and thread | 23.10 review | [#2440](https://example.org/2440) | In progress, 60% |\n| P1 (2) | Ringtone in `matras-sounds` | 23.10 10:34 | [#2465](https://example.org/2465) | Done |\n| P1 (3) | Echo cancelling for laptop speakers in calls with many people | 26.10 06:03 | - | Needs a decision |",
+        "Release checklist:\n\n### P1 — must ship\n\n| Priority | Change | Basis | Ticket | Status |\n| --- | --- | --- | --- | --- |\n| P1 (1) | Composer shared by channel and thread | 23.10 review | [#2440](https://example.org/2440) | In progress, 60% |\n| P1 (2) | Ringtone in `matras-sounds` | 23.10 10:34 | [#2465](https://example.org/2465) | Done |\n| P1 (3) | Echo canceling for laptop speakers in calls with many people | 26.10 06:03 | - | Needs a decision |",
         BASE + 1_840_000,
     ));
 

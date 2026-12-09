@@ -2895,7 +2895,7 @@ fn post_menu(
         entries.push(("Edit History", "history", PostAction::History));
     }
     if post.reply_count > 0 {
-        entries.push(("Summarise Thread", "summarise", PostAction::Summarise));
+        entries.push(("Summarize Thread", "summarise", PostAction::Summarise));
         entries.push(("Move Thread…", "move", PostAction::MoveThread));
     }
     if mine {

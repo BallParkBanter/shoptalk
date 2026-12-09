@@ -35,6 +35,10 @@ package() {
   $strip "$B/files/bin/$APP_BIN"
   install -Dm644 "$R/data/$APP_ID.desktop" "$B/files/share/applications/$APP_ID.desktop"
   install -Dm644 "$R/data/$APP_ID.metainfo.xml" "$B/files/share/metainfo/$APP_ID.metainfo.xml"
+  # Figtree Bold for the team name (shoptalk #27), under the SIL Open Font License 1.1, whose
+  # text travels with it. Fonts in /app/share/fonts are found by the runtime's fontconfig.
+  install -Dm644 "$R/data/fonts/Figtree-Bold.ttf" "$B/files/share/fonts/Figtree-Bold.ttf"
+  install -Dm644 "$R/data/fonts/OFL-Figtree.txt" "$B/files/share/licenses/$APP_ID/OFL-Figtree.txt"
   # Every size the launcher and About use, each drawn from the SVG (sharper at 32-64 px than a
   # scaled-down 128).
   for s in 32 48 64 128 256 512; do
