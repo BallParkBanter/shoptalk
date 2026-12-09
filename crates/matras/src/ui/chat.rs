@@ -19,6 +19,8 @@ use crate::ui::message::{self, MessageActions, RowOptions};
 // before it scrolls (shoptalk #8: the Mattermost field's text size).
 pub(super) const COMPOSER_MIN_CONTENT_HEIGHT: i32 = 34;
 pub(super) const COMPOSER_MAX_CONTENT_HEIGHT: i32 = 144;
+/// Space above and below the text in the message box.
+pub(super) const COMPOSER_TEXT_MARGIN: i32 = 6;
 const COMPOSER_OPTIONS_BUTTON_WIDTH: i32 = 36;
 pub(super) const COMPOSER_SEND_ICON: &str = "paper-plane-symbolic";
 
@@ -2581,45 +2583,16 @@ pub(super) fn build_composer_frame(entry: &gtk::TextView) -> (gtk::Frame, gtk::L
     let scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
-        .max_content_height(COMPOSER_MAX_CONTENT_HEIGHT)
+        .max_content_height(COMPOSER_MAX_CONTENT_HEIGHT - 2 * COMPOSER_TEXT_MARGIN)
         .vscrollbar_policy(gtk::PolicyType::External)
         .child(entry)
         .build();
     // A vertical scrollbar adds its own minimum length to the scroller's
     // minimum height, which made the empty field twice a line tall. It only
     // appears once the text actually overflows; External still scrolls.
-    // The box is as tall as its text, up to six lines (shoptalk #20). GtkTextView
-    // leaves its top and bottom margins out of the height it asks for, so the
-    // scroller came up 12 px short and scrolled the first line half out of
-    // sight to keep the cursor in view. The text's real extent, margins and
-    // all, is measured here and given to the scroller as its height.
-    let fit = {
-        let scroller = scroller.downgrade();
-        let entry = entry.downgrade();
-        move || {
-            let (Some(scroller), Some(entry)) = (scroller.upgrade(), entry.upgrade()) else {
-                return;
-            };
-            let buffer = entry.buffer();
-            let (y, h) = entry.line_yrange(&buffer.end_iter());
-            let content = y + h + entry.top_margin() + entry.bottom_margin();
-            let want = content.clamp(COMPOSER_MIN_CONTENT_HEIGHT, COMPOSER_MAX_CONTENT_HEIGHT);
-            if scroller.min_content_height() != want {
-                super::touch_debug::log(&format!("composer height {want} (text {content})"));
-                scroller.set_min_content_height(want);
-            }
-            // Everything fits: nothing to scroll, the first line at the top.
-            if content <= COMPOSER_MAX_CONTENT_HEIGHT {
-                scroller.vadjustment().set_value(0.0);
-            }
-        }
-    };
-    let fit = std::rc::Rc::new(fit);
     scroller.vadjustment().connect_changed({
         let scroller = scroller.clone();
-        let fit = fit.clone();
         move |adjustment| {
-            fit();
             let overflows = adjustment.upper() > adjustment.page_size() + 1.0;
             scroller.set_vscrollbar_policy(if overflows {
                 gtk::PolicyType::Automatic
@@ -2628,13 +2601,7 @@ pub(super) fn build_composer_frame(entry: &gtk::TextView) -> (gtk::Frame, gtk::L
             });
         }
     });
-    entry.buffer().connect_changed({
-        let fit = fit.clone();
-        move |_| {
-            let fit = fit.clone();
-            glib::idle_add_local_once(move || fit());
-        }
-    });
+
     let hint = gtk::Label::builder()
         .xalign(0.0)
         .halign(gtk::Align::Fill)
@@ -2642,7 +2609,7 @@ pub(super) fn build_composer_frame(entry: &gtk::TextView) -> (gtk::Frame, gtk::L
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .margin_start(entry.left_margin())
         .margin_end(entry.right_margin())
-        .margin_top(entry.top_margin())
+        .margin_top(0)
         .can_target(false)
         .build();
     hint.add_css_class("dim-label");
@@ -2653,7 +2620,16 @@ pub(super) fn build_composer_frame(entry: &gtk::TextView) -> (gtk::Frame, gtk::L
         let hint = hint.clone();
         move |b| hint.set_visible(empty(b))
     });
-    let overlay = gtk::Overlay::builder().child(&scroller).build();
+    // The text's 6 px above and below sit outside the scroller, so the height
+    // the text asks for is the height it needs and one layout pass sizes the
+    // box (shoptalk #20: GtkTextView leaves its own margins out of its
+    // height, which cut the first line; resizing it from inside layout
+    // instead doubled the cost of a frame where the text wrapped).
+    let overlay = gtk::Overlay::builder()
+        .child(&scroller)
+        .margin_top(COMPOSER_TEXT_MARGIN)
+        .margin_bottom(COMPOSER_TEXT_MARGIN)
+        .build();
     overlay.add_overlay(&hint);
     let frame = gtk::Frame::builder().hexpand(true).child(&overlay).build();
     (frame, hint)

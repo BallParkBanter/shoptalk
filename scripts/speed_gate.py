@@ -47,6 +47,9 @@ LAYOUTS = {
             "fold": None},
     "v05": {"dev_row": (150, 379), "gen_row": (150, 684), "back": (33, 68), "field": (200, 880),
             "fold": (120, 590), "msg_text": (200, 505), "replies": (110, 422)},
+    # 0.6.0: posts full width, as the Mattermost app lays them out (#19).
+    "v06": {"dev_row": (150, 379), "gen_row": (150, 684), "back": (33, 68), "field": (200, 880),
+            "fold": (120, 590), "msg_text": (240, 404), "replies": (130, 336)},
 }
 
 BUDGET = {"tap_ms": 100, "open_ms": 150, "frame_ms": 16.7, "start_ms": 1000}

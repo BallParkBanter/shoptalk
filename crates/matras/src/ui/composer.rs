@@ -62,9 +62,10 @@ impl ComposerField {
             .wrap_mode(gtk::WrapMode::WordChar)
             .accepts_tab(false)
             .hexpand(true)
-            .height_request(chat::COMPOSER_MIN_CONTENT_HEIGHT)
-            .top_margin(6)
-            .bottom_margin(6)
+            // The 6 px above and below the text are the frame's margins, not
+            // the text view's: GtkTextView leaves its own out of the height it
+            // asks for, which cut the first line (shoptalk #20).
+            .height_request(chat::COMPOSER_MIN_CONTENT_HEIGHT - 2 * chat::COMPOSER_TEXT_MARGIN)
             .left_margin(12)
             .right_margin(12)
             .build();
