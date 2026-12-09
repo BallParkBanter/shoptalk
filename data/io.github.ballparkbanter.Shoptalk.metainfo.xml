@@ -42,6 +42,11 @@
   </supports>
 
   <releases>
+    <release version="0.6.5" date="2026-12-09">
+      <description>
+        <p>Press, pause and drag now scrolls the conversation and the channel list; only a finger held still opens the menu.</p>
+      </description>
+    </release>
     <release version="0.6.4" date="2026-12-09">
       <description>
         <p>Text in the channel list and messages is a little heavier, and the team name uses the Figtree font, as in the approved design. American spellings throughout (Summarize, Canceled, Favorites).</p>
