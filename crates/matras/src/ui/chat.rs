@@ -2659,11 +2659,32 @@ pub(super) fn build_composer_frame(entry: &gtk::TextView) -> (gtk::Frame, gtk::L
         .build();
     hint.add_css_class("dim-label");
     hint.add_css_class("composer-placeholder");
-    let empty = |b: &gtk::TextBuffer| b.char_count() == 0;
-    hint.set_visible(empty(&entry.buffer()));
+    // Hidden from the first character, typed or still being composed by the
+    // on-screen keyboard (shoptalk #25): predictive keyboards send the word
+    // being typed as preedit, which never reaches the buffer until the word
+    // is committed, so the hint sat over it. It comes back only when the
+    // field is truly empty.
+    let composing = Rc::new(Cell::new(false));
+    let update = {
+        let hint = hint.downgrade();
+        let composing = composing.clone();
+        move |b: &gtk::TextBuffer| {
+            if let Some(hint) = hint.upgrade() {
+                hint.set_visible(b.char_count() == 0 && !composing.get());
+            }
+        }
+    };
+    update(&entry.buffer());
     entry.buffer().connect_changed({
-        let hint = hint.clone();
-        move |b| hint.set_visible(empty(b))
+        let update = update.clone();
+        move |b| update(b)
+    });
+    entry.connect_preedit_changed({
+        let composing = composing.clone();
+        move |view, preedit| {
+            composing.set(!preedit.is_empty());
+            update(&view.buffer());
+        }
     });
     let overlay = gtk::Overlay::builder().child(&scroller).build();
     overlay.add_overlay(&hint);
