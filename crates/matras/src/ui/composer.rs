@@ -69,6 +69,15 @@ impl ComposerField {
             .right_margin(12)
             .build();
         entry.update_property(&[gtk::accessible::Property::Label(label)]);
+        // A message, not a form field: the keyboard offers suggestions and
+        // capitals, and its Enter key is a return arrow (#26).
+        entry.set_input_purpose(gtk::InputPurpose::FreeForm);
+        entry.set_input_hints(
+            gtk::InputHints::SPELLCHECK
+                | gtk::InputHints::WORD_COMPLETION
+                | gtk::InputHints::UPPERCASE_SENTENCES
+                | gtk::InputHints::EMOJI,
+        );
         entry.add_css_class("message-input");
 
         // The frame only caps the height; the card around it draws the field.
@@ -238,6 +247,20 @@ impl ComposerField {
                     return glib::Propagation::Stop;
                 }
                 let enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
+                // With the on-screen keyboard up, Enter is a new line and only
+                // the Send button sends, as in the Mattermost app (shoptalk
+                // #26: a half-typed message went out on Enter). A hardware
+                // keyboard keeps Enter to send, Shift+Enter for a line.
+                let osk_up = super::has_touchscreen()
+                    && controller
+                        .widget()
+                        .and_then(|w| w.root())
+                        .and_downcast::<gtk::Window>()
+                        .is_some_and(|w| w.height() > 0 && w.height() < 640);
+                if enter && osk_up {
+                    super::touch_debug::log("enter with the keyboard up: new line");
+                    return glib::Propagation::Proceed;
+                }
                 if enter && !modifier.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
                     submit();
                     glib::Propagation::Stop

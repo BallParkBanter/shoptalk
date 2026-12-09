@@ -295,7 +295,12 @@ def run(label, layout):
     touch(f"tap {L['field'][0]} {L['field'][1]} 80")
     time.sleep(1.5)
     step("type")
-    vm(f"{ENV}; wtype '{text}'; sleep 0.5; wtype -k Return")
+    vm(f"{ENV}; wtype '{text}'")
+    time.sleep(0.5)
+    # Sent with the Send button, as on the phone: with the on-screen keyboard
+    # up, Enter is a new line since 0.6.2 (shoptalk #26).
+    sx, sy = L.get("send", (390, 626))
+    touch(f"tap {sx} {sy} 80")
     time.sleep(2.5)
     step("type-end")
     # Swipes that start on a link (an @mention): GTK's link handling used to
