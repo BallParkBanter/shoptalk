@@ -296,6 +296,16 @@ impl ChannelSidebar {
 
         list.view.add_css_class("cl-under-tabs");
         let content = gtk::Overlay::builder().child(&list.scroller).build();
+        // The list fades to black above the tab bar (the approved #14
+        // mockup), so no row shows around the floating bar. Touches pass
+        // through it to the rows.
+        let fade = gtk::Box::builder()
+            .valign(gtk::Align::End)
+            .height_request(110)
+            .can_target(false)
+            .build();
+        fade.add_css_class("cl-fade");
+        content.add_overlay(&fade);
         content.add_overlay(&tabs);
 
         let widget = adw::ToolbarView::builder()
@@ -485,6 +495,8 @@ impl Inner {
             .map(|t| t.display_name.clone())
             .unwrap_or_else(|| crate::APP_NAME.to_string());
         self.title.set_text(&team_name);
+        // The server's own name (its Site Name), as the Mattermost app shows
+        // "GROUNDCONTROL" under the team; the address only when it has none.
         let host = st
             .client
             .site_url()
@@ -494,8 +506,16 @@ impl Inner {
             .split(['/', ':'])
             .next()
             .unwrap_or_default()
+            .to_string();
+        let server_name = st
+            .config
+            .get("SiteName")
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .unwrap_or(host)
             .to_uppercase();
-        self.server.set_text(&host);
+        self.server.set_text(&server_name);
         let items = build_items(
             &st,
             &groups,
