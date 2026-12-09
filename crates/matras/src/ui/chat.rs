@@ -686,13 +686,8 @@ fn model_item(store: &gtk::gio::ListStore, position: u32) -> Option<FeedItem> {
 fn render_item(item: &FeedItem, context: &RenderContext) -> gtk::Widget {
     match item {
         FeedItem::Start(title) => start_label(title),
-        FeedItem::Empty => adw::StatusPage::builder()
-            .icon_name("chat-message-new-symbolic")
-            .title("No Messages Yet")
-            .description("Say something to get started")
-            .vexpand(true)
-            .build()
-            .upcast(),
+        // Nothing known yet (the first page has not answered): nothing drawn.
+        FeedItem::Empty => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
         FeedItem::Day(day) => message::day_separator(day),
         FeedItem::Unread => message::unread_line(),
         FeedItem::System(posts) => {
@@ -3253,11 +3248,16 @@ fn build_feed_items(
     at_oldest_title: Option<&str>,
 ) -> Vec<FeedItem> {
     let mut items = Vec::with_capacity(posts.len() + 4);
-    if let Some(title) = at_oldest_title.filter(|_| !posts.is_empty()) {
+    // An empty conversation starts the same way as a full one (shoptalk
+    // #24): "This is the beginning of ...". The status page it used to show
+    // was squeezed into a list row and drew as a grey blob.
+    if let Some(title) = at_oldest_title {
         items.push(FeedItem::Start(title.to_string()));
     }
     if posts.is_empty() {
-        items.push(FeedItem::Empty);
+        if items.is_empty() {
+            items.push(FeedItem::Empty);
+        }
         return items;
     }
 
@@ -3312,6 +3312,9 @@ fn start_label(channel_title: &str) -> gtk::Widget {
         .label(format!("This is the beginning of {channel_title}"))
         .xalign(0.0)
         .wrap(true)
+        .margin_start(16)
+        .margin_end(16)
+        .margin_top(12)
         .margin_bottom(8)
         .build();
     start.add_css_class("dim-label");
