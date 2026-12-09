@@ -124,7 +124,9 @@ def find_replies():
         return None
     px = im.load()
     hits = [(x, y) for y in range(110, 840, 2) for x in range(0, im.width // 2, 2)
-            if abs(px[x, y][0] - 93) < 22 and abs(px[x, y][1] - 137) < 22 and abs(px[x, y][2] - 234) < 22]
+            # Tight: the outline of your own reaction (#4A7CE8) is close to
+            # the link blue (#5D89EA) and was taken for it.
+            if abs(px[x, y][0] - 93) < 9 and abs(px[x, y][1] - 137) < 9 and abs(px[x, y][2] - 234) < 9]
     if len(hits) < 15:
         return None
     top = min(y for _, y in hits)
