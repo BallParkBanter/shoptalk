@@ -984,46 +984,47 @@ fn attach_post_context_menu(
     });
     row.add_controller(right_click);
 
-    let long_press = gtk::GestureLongPress::new();
-    long_press.set_touch_only(true);
     // ponytail: over selectable text GtkLabel claims the touch for its own
     // selection menu and wins; the avatar, name and margins open this one.
     // Make labels unselectable on touch (as Android does) if that matters.
-    long_press.set_propagation_phase(gtk::PropagationPhase::Capture);
     // A finger's press and hold opens the Mattermost app's bottom sheet
-    // (shoptalk #19); on a code block, its "Copy Code" sheet.
-    long_press.connect_pressed({
-        let menu_opened = menu_opened.clone();
-        let (post, state, avatars, actions) = (
-            post.clone(),
-            state.clone(),
-            avatars.clone(),
-            actions.clone(),
-        );
-        move |gesture, x, y| {
-            if let Some(row) = gesture.widget() {
-                super::touch_debug::log("long-press menu opened");
-                menu_opened.set(true);
-                gesture.set_state(gtk::EventSequenceState::Claimed);
-                if let Some(code) = code_at(&row, x, y) {
-                    super::post_sheet::code_options(&row, &code);
-                    return;
-                }
-                super::post_sheet::post_options(
-                    &row,
-                    super::post_sheet::PostSheet {
-                        post: &post,
-                        state: &state,
-                        avatars: &avatars,
-                        actions: &actions,
-                        mine,
-                        offer_reply,
-                    },
-                );
+    // (shoptalk #19); on a code block, its "Copy Code" sheet. Only a resting
+    // finger opens it: press, pause and drag scrolls the channel (backroom #20).
+    let (post, state, avatars, actions) = (
+        post.clone(),
+        state.clone(),
+        avatars.clone(),
+        actions.clone(),
+    );
+    let menu_opened = menu_opened.clone();
+    let weak_row = row.downgrade();
+    super::press::LongPress::new()
+        .delay_ms(500)
+        .phase(gtk::PropagationPhase::Capture)
+        .on_fire(move |x, y| {
+            let Some(row) = weak_row.upgrade() else {
+                return;
+            };
+            let row: gtk::Widget = row.upcast();
+            super::touch_debug::log("long-press menu opened");
+            menu_opened.set(true);
+            if let Some(code) = code_at(&row, x, y) {
+                super::post_sheet::code_options(&row, &code);
+                return;
             }
-        }
-    });
-    row.add_controller(long_press);
+            super::post_sheet::post_options(
+                &row,
+                super::post_sheet::PostSheet {
+                    post: &post,
+                    state: &state,
+                    avatars: &avatars,
+                    actions: &actions,
+                    mine,
+                    offer_reply,
+                },
+            );
+        })
+        .attach(row);
 }
 
 fn select_text_at(row: &gtk::Widget, x: f64, y: f64) -> Option<gtk::Label> {

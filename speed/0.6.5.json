@@ -1,0 +1,446 @@
+{
+ "label": "0.6.5-2",
+ "layout": "v06",
+ "host_load": [
+  2.19091796875,
+  2.2119140625,
+  3.46533203125
+ ],
+ "text": "speed gate 155751 the quick brown fox jumps over the lazy dog 0123456789 and again quick fox",
+ "got": "speed gate 155751 the quick brown fox jumps over the lazy dog 0123456789 and again quick fox",
+ "result": {
+  "start_ms": 661.391,
+  "start_app_ms": 594.144,
+  "open_ms": [
+   12.353,
+   14.691,
+   11.978,
+   12.788,
+   10.789,
+   13.301
+  ],
+  "back_ms": [
+   9.808,
+   7.728,
+   10.668,
+   17.646,
+   22.823,
+   10.663
+  ],
+  "swipes": [
+   {
+    "step": "swipe-0-230-300",
+    "moved": true,
+    "room": true,
+    "frames": 177,
+    "worst_work_ms": 6.481,
+    "over_16_7": 0,
+    "worst_app_ms": 2.272,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 21.862
+   },
+   {
+    "step": "swipe-1-150-320",
+    "moved": true,
+    "room": true,
+    "frames": 184,
+    "worst_work_ms": 6.346,
+    "over_16_7": 0,
+    "worst_app_ms": 2.783,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 21.199
+   },
+   {
+    "step": "swipe-2-300-260",
+    "moved": true,
+    "room": true,
+    "frames": 178,
+    "worst_work_ms": 15.561,
+    "over_16_7": 0,
+    "worst_app_ms": 3.186,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 96.983
+   },
+   {
+    "step": "swipe-3-230-450",
+    "moved": true,
+    "room": true,
+    "frames": 187,
+    "worst_work_ms": 5.973,
+    "over_16_7": 0,
+    "worst_app_ms": 2.299,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 19.845
+   },
+   {
+    "step": "swipe-4-120-400",
+    "moved": true,
+    "room": true,
+    "frames": 187,
+    "worst_work_ms": 9.782,
+    "over_16_7": 0,
+    "worst_app_ms": 2.829,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 19.687
+   },
+   {
+    "step": "swipe-5-330-600",
+    "moved": true,
+    "room": true,
+    "frames": 187,
+    "worst_work_ms": 6.169,
+    "over_16_7": 0,
+    "worst_app_ms": 2.687,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 20.174
+   },
+   {
+    "step": "swipe-6-230-700",
+    "moved": true,
+    "room": true,
+    "frames": 184,
+    "worst_work_ms": 4.701,
+    "over_16_7": 0,
+    "worst_app_ms": 1.986,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 23.477
+   },
+   {
+    "step": "swipe-7-150-280",
+    "moved": true,
+    "room": true,
+    "frames": 174,
+    "worst_work_ms": 4.709,
+    "over_16_7": 0,
+    "worst_app_ms": 1.979,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 19.834
+   },
+   {
+    "step": "swipe-8-300-350",
+    "moved": true,
+    "room": true,
+    "frames": 180,
+    "worst_work_ms": 14.571,
+    "over_16_7": 0,
+    "worst_app_ms": 2.303,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 163.134
+   },
+   {
+    "step": "swipe-9-230-520",
+    "moved": true,
+    "room": true,
+    "frames": 186,
+    "worst_work_ms": 6.412,
+    "over_16_7": 0,
+    "worst_app_ms": 2.098,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 20.029
+   },
+   {
+    "step": "swipe-10-200-250",
+    "moved": true,
+    "room": true,
+    "frames": 193,
+    "worst_work_ms": 19.593,
+    "over_16_7": 1,
+    "worst_app_ms": 2.024,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 31.402
+   },
+   {
+    "step": "swipe-11-260-640",
+    "moved": true,
+    "room": true,
+    "frames": 186,
+    "worst_work_ms": 41.467,
+    "over_16_7": 1,
+    "worst_app_ms": 2.293,
+    "app_over_16_7": 0,
+    "worst_gap_ms": 51.823
+   }
+  ],
+  "link_swipes": [
+   {
+    "step": "linkswipe-0-162-346",
+    "found": true,
+    "moved": true
+   },
+   {
+    "step": "linkswipe-1-notfound",
+    "found": false,
+    "moved": false
+   },
+   {
+    "step": "linkswipe-2-notfound",
+    "found": false,
+    "moved": false
+   }
+  ],
+  "md_swipes": [
+   {
+    "step": "mdswipe-0-230-300",
+    "moved": true,
+    "worst_work_ms": 6.705,
+    "over_16_7": 0,
+    "frames": 177,
+    "worst_app_ms": 3.674,
+    "app_over_16_7": 0
+   },
+   {
+    "step": "mdswipe-1-300-450",
+    "moved": true,
+    "worst_work_ms": 5.813,
+    "over_16_7": 0,
+    "frames": 187,
+    "worst_app_ms": 2.472,
+    "app_over_16_7": 0
+   },
+   {
+    "step": "mdswipe-2-150-350",
+    "moved": true,
+    "worst_work_ms": 6.338,
+    "over_16_7": 0,
+    "frames": 186,
+    "worst_app_ms": 2.606,
+    "app_over_16_7": 0
+   },
+   {
+    "step": "mdswipe-3-230-600",
+    "moved": true,
+    "worst_work_ms": 5.683,
+    "over_16_7": 0,
+    "frames": 186,
+    "worst_app_ms": 3.152,
+    "app_over_16_7": 0
+   },
+   {
+    "step": "mdswipe-4-330-300",
+    "moved": true,
+    "worst_work_ms": 5.544,
+    "over_16_7": 0,
+    "frames": 184,
+    "worst_app_ms": 2.563,
+    "app_over_16_7": 0
+   },
+   {
+    "step": "mdswipe-5-200-500",
+    "moved": true,
+    "worst_work_ms": 6.193,
+    "over_16_7": 0,
+    "frames": 187,
+    "worst_app_ms": 3.359,
+    "app_over_16_7": 0
+   },
+   {
+    "step": "mdswipe-6-260-350",
+    "moved": true,
+    "worst_work_ms": 5.42,
+    "over_16_7": 0,
+    "frames": 190,
+    "worst_app_ms": 2.587,
+    "app_over_16_7": 0
+   },
+   {
+    "step": "mdswipe-7-150-650",
+    "moved": true,
+    "worst_work_ms": 5.861,
+    "over_16_7": 0,
+    "frames": 188,
+    "worst_app_ms": 3.346,
+    "app_over_16_7": 0
+   },
+   {
+    "step": "mdswipe-8-300-280",
+    "moved": true,
+    "worst_work_ms": 5.188,
+    "over_16_7": 0,
+    "frames": 188,
+    "worst_app_ms": 2.41,
+    "app_over_16_7": 0
+   },
+   {
+    "step": "mdswipe-9-230-520",
+    "moved": true,
+    "worst_work_ms": 6.036,
+    "over_16_7": 0,
+    "frames": 188,
+    "worst_app_ms": 3.75,
+    "app_over_16_7": 0
+   }
+  ],
+  "start_page": "list",
+  "nav": {
+   "tap_opened_thread": false,
+   "replies_opened_thread": true,
+   "back_closed_thread": true,
+   "back_left_channel": false
+  },
+  "folds": [
+   {
+    "step": "fold-0",
+    "worst_work_ms": 10.967,
+    "over_16_7": 0,
+    "worst_app_ms": 4.165,
+    "app_over_16_7": 0
+   },
+   {
+    "step": "fold-1",
+    "worst_work_ms": 7.286,
+    "over_16_7": 0,
+    "worst_app_ms": 3.899,
+    "app_over_16_7": 0
+   },
+   {
+    "step": "fold-2",
+    "worst_work_ms": 7.299,
+    "over_16_7": 0,
+    "worst_app_ms": 3.48,
+    "app_over_16_7": 0
+   },
+   {
+    "step": "fold-3",
+    "worst_work_ms": 8.105,
+    "over_16_7": 0,
+    "worst_app_ms": 3.922,
+    "app_over_16_7": 0
+   }
+  ],
+  "keyboard": {
+   "worst_work_ms": 12.041,
+   "worst_app_ms": 3.623,
+   "over_16_7": 0
+  },
+  "typing": {
+   "typed": 92,
+   "keys_seen": 0,
+   "server_got_same": true,
+   "worst_work_ms": 13.978,
+   "worst_app_ms": 0.467,
+   "over_16_7": 0
+  }
+ },
+ "table": [
+  [
+   "Start to channel list (warm)",
+   "< 1000 ms",
+   "661 ms (app: 594)",
+   "PASS"
+  ],
+  [
+   "Open a cached channel (6 taps)",
+   "< 150 ms",
+   "median 13, worst 15 ms",
+   "PASS"
+  ],
+  [
+   "Tap to response: back to list (6 taps)",
+   "< 100 ms",
+   "median 11, worst 23 ms",
+   "PASS"
+  ],
+  [
+   "Swipes that scrolled (where the list could move)",
+   "all",
+   "12 of 12",
+   "PASS"
+  ],
+  [
+   "Scrolling frames, whole frame (VM draws in software)",
+   "none > 16.7 ms",
+   "worst 41.5 ms, 2 of 2203 over",
+   "VM-DRAW"
+  ],
+  [
+   "Scrolling frames, app part (before drawing)",
+   "none > 16.7 ms",
+   "worst 3.2 ms, 0 of 2203 over",
+   "PASS"
+  ],
+  [
+   "Cold start lands on",
+   "channel list",
+   "list",
+   "PASS"
+  ],
+  [
+   "Tap on a message's text",
+   "no thread",
+   "no thread",
+   "PASS"
+  ],
+  [
+   "Tap on the reply count",
+   "opens thread",
+   "opened",
+   "PASS"
+  ],
+  [
+   "Back from a thread",
+   "to the channel",
+   "to the channel",
+   "PASS"
+  ],
+  [
+   "Markdown channel: swipes that scrolled",
+   "all",
+   "10 of 10",
+   "PASS"
+  ],
+  [
+   "Markdown frames, whole frame (VM draws in software)",
+   "none > 16.7 ms",
+   "worst 6.7 ms, 0 of 1861 over",
+   "PASS"
+  ],
+  [
+   "Markdown frames, app part (before drawing)",
+   "none > 16.7 ms",
+   "worst 3.8 ms, 0 of 1861 over",
+   "PASS"
+  ],
+  [
+   "Swipes starting on an @mention link",
+   "all scroll",
+   "1 of 1 (2 link not found)",
+   "PASS"
+  ],
+  [
+   "Fold / unfold, whole frame (VM draws in software)",
+   "none > 16.7 ms",
+   "worst 11.0 ms, 0 over",
+   "PASS"
+  ],
+  [
+   "Fold / unfold, app part (before drawing)",
+   "none > 16.7 ms",
+   "worst 4.2 ms, 0 over",
+   "PASS"
+  ],
+  [
+   "Typing 100 characters: none dropped",
+   "server got all",
+   "all 100 arrived",
+   "PASS"
+  ],
+  [
+   "Typing frames, whole frame (VM draws in software)",
+   "none > 16.7 ms",
+   "worst 14.0 ms, 0 over",
+   "PASS"
+  ],
+  [
+   "Typing frames, app part (before drawing)",
+   "none > 16.7 ms",
+   "worst 0.5 ms",
+   "PASS"
+  ],
+  [
+   "Keyboard opening (window shrinks)",
+   "none > 16.7 ms",
+   "worst 12.0 ms (app 3.6), 0 over",
+   "PASS"
+  ]
+ ]
+}

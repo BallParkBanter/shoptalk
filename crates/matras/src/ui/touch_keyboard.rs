@@ -40,6 +40,59 @@ pub fn osk_set_visible(visible: bool) {
     });
 }
 
+/// Asks the on-screen keyboard to finish the word being typed (autocorrect
+/// it and commit it), then calls `done`, whether or not a keyboard answered
+/// (homefront #11: the last word of a message was never corrected). The
+/// keyboard gets 150 ms; an absent or older keyboard is not an error here.
+pub fn finish_word(done: impl FnOnce() + 'static) {
+    finish_word_on(Some("sm.puri.OSK0"), gio::BusType::Session, done)
+}
+
+/// [`finish_word`] against any bus and name (the tests use a private one).
+pub(crate) fn finish_word_on(
+    name: Option<&str>,
+    bus_type: gio::BusType,
+    done: impl FnOnce() + 'static,
+) {
+    let done = std::rc::Rc::new(std::cell::RefCell::new(Some(
+        Box::new(done) as Box<dyn FnOnce()>
+    )));
+    let finish = {
+        let done = done.clone();
+        move |what: &str| {
+            if let Some(f) = done.borrow_mut().take() {
+                super::touch_debug::log(&format!("finish-word: {what}"));
+                f();
+            }
+        }
+    };
+    let name = name.map(str::to_string);
+    gio::bus_get(bus_type, gio::Cancellable::NONE, move |bus| {
+        let Ok(bus) = bus else {
+            finish("no session bus");
+            return;
+        };
+        bus.call(
+            name.as_deref(),
+            "/sm/puri/OSK0",
+            "sm.puri.OSK0",
+            "FinishWord",
+            None,
+            None,
+            gio::DBusCallFlags::NO_AUTO_START,
+            150,
+            gio::Cancellable::NONE,
+            move |reply| {
+                finish(if reply.is_ok() {
+                    "done"
+                } else {
+                    "no keyboard answer"
+                })
+            },
+        );
+    });
+}
+
 /// Makes a tap anywhere on `area` (the field drawn around `text`) put the cursor in `text` and
 /// open the keyboard. Once the keyboard is up and the field focused, taps go to the text as
 /// usual (moving the cursor, selecting).
@@ -142,4 +195,70 @@ pub fn tap_to_type(area: &impl IsA<gtk::Widget>, text: &gtk::TextView) {
         }
     });
     area.add_controller(tap);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    const XML: &str =
+        r#"<node><interface name="sm.puri.OSK0"><method name="FinishWord"/></interface></node>"#;
+
+    /// Runs the default main context until `done` is set or 3 s pass.
+    fn wait(done: &Rc<Cell<bool>>) {
+        let ctx = glib::MainContext::default();
+        let start = std::time::Instant::now();
+        while !done.get() && start.elapsed() < std::time::Duration::from_secs(3) {
+            ctx.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// One test, so the private bus and its environment are not shared
+    /// between threads.
+    #[test]
+    fn finish_word_reaches_the_keyboard_and_carries_on_without_one() {
+        let ctx = glib::MainContext::default();
+        let _guard = ctx.acquire().unwrap();
+        let bus = gio::TestDBus::new(gio::TestDBusFlags::NONE);
+        bus.up();
+        // The same connection the app code gets from `bus_get`.
+        let conn = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).unwrap();
+
+        // No keyboard on the bus: done still comes, quickly.
+        let done = Rc::new(Cell::new(false));
+        let d = done.clone();
+        let t0 = std::time::Instant::now();
+        finish_word_on(Some("sm.puri.OSK0"), gio::BusType::Session, move || {
+            d.set(true)
+        });
+        wait(&done);
+        assert!(done.get(), "no keyboard must not stop the send");
+        assert!(t0.elapsed() < std::time::Duration::from_millis(1500));
+
+        // A keyboard that answers: FinishWord is called, then done.
+        let node = gio::DBusNodeInfo::for_xml(XML).unwrap();
+        let called = Rc::new(Cell::new(0));
+        let c = called.clone();
+        let _reg = conn
+            .register_object("/sm/puri/OSK0", &node.interfaces()[0])
+            .method_call(move |_, _, _, _, method, _, invocation| {
+                if method == "FinishWord" {
+                    c.set(c.get() + 1);
+                }
+                invocation.return_value(None);
+            })
+            .build()
+            .unwrap();
+        let me = conn.unique_name().unwrap().to_string();
+        let done = Rc::new(Cell::new(false));
+        let d = done.clone();
+        finish_word_on(Some(&me), gio::BusType::Session, move || d.set(true));
+        wait(&done);
+        assert!(done.get());
+        assert_eq!(called.get(), 1, "the keyboard got FinishWord");
+        bus.down();
+    }
 }

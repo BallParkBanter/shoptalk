@@ -2968,8 +2968,6 @@ pub(super) fn feed_pad(
     FeedPad { class, paintable }
 }
 
-/// Gives a list the padding of a [`FeedPad`] and lets its scrolling lift the
-/// shadow of what floats over it.
 thread_local! {
     /// Each pad's current height and the lists (and their scrollbars) that
     /// carry it.
@@ -2994,6 +2992,8 @@ fn set_pad(class: &str, px: i32) {
     });
 }
 
+/// Gives a list the padding of a [`FeedPad`] and lets its scrolling lift the
+/// shadow of what floats over it.
 pub(super) fn attach_pad(
     class: &str,
     bottom: &gtk::Box,
