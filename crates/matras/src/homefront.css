@@ -562,9 +562,10 @@ listview.cl-under-tabs { padding-bottom: 92px; }
 .message-row .thread-link, .message-row .thread-link label {
   font-size: 14px; font-weight: 600; color: #5D89EA; }
 /* The press-and-hold sheet: reaction bar, then 48 px option rows. */
-.post-sheet .reaction-bar-emoji { min-height: 48px; min-width: 48px; padding: 0; border-radius: 8px;
-  background: rgba(221, 223, 228, 0.08); font-size: 26px; -gtk-icon-size: 26px; }
-.post-sheet .sheet-option { min-height: 48px; padding: 0 20px; border-radius: 0; font-size: 16px; }
+.post-sheet .reaction-bar-emoji { min-height: 44px; min-width: 40px; padding: 0; border-radius: 8px;
+  background: rgba(221, 223, 228, 0.08); font-size: 24px; -gtk-icon-size: 24px; }
+.post-sheet .sheet-option { min-height: 48px; padding: 0 20px; border-radius: 0; font-size: 16px; font-weight: normal; }
+.post-sheet .sheet-option label { font-weight: normal; }
 .post-sheet .sheet-option image { -gtk-icon-size: 24px; color: rgba(221, 223, 228, 0.64); }
 .post-sheet .sheet-option.destructive, .post-sheet .sheet-option.destructive image { color: #D24B4E; }
 .post-sheet separator { margin: 4px 0; background: rgba(221, 223, 228, 0.1); }

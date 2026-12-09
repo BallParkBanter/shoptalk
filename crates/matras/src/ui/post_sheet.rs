@@ -115,7 +115,7 @@ pub fn post_options(anchor: &gtk::Widget, p: PostSheet) {
     let bar = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .homogeneous(true)
-        .spacing(8)
+        .spacing(4)
         .margin_start(16)
         .margin_end(16)
         .margin_bottom(8)
