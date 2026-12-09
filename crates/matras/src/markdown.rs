@@ -54,6 +54,8 @@ pub fn parse_with(message: &str, known: &dyn Fn(&str) -> Option<String>) -> Vec<
     let mut options = Options::empty();
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TABLES);
+    // "- [x] done" draws a checkbox, as the Mattermost app does (shoptalk #19).
+    options.insert(Options::ENABLE_TASKLISTS);
 
     let mut blocks = Vec::new();
     let mut text = String::new();
@@ -160,6 +162,15 @@ pub fn parse_with(message: &str, known: &dyn Fn(&str) -> Option<String>) -> Vec<
                 if list_depth == 0 {
                     text.push('\n');
                 }
+            }
+            Event::TaskListMarker(checked) => {
+                for bullet in ["• ", "◦ "] {
+                    if let Some(stripped) = text.strip_suffix(bullet) {
+                        text.truncate(stripped.len());
+                        break;
+                    }
+                }
+                text.push_str(if checked { "☑ " } else { "☐ " });
             }
             Event::Start(Tag::Item) => {
                 text.push_str(&"    ".repeat(list_depth.saturating_sub(1)));
@@ -597,6 +608,7 @@ mod tests {
     #[test]
     fn lists_are_indented_by_depth() {
         assert_eq!(text_of("- one\n- two"), "• one\n• two");
+        assert_eq!(text_of("- [x] done\n- [ ] todo"), "☑ done\n☐ todo");
         // shoptalk #13: nested bullets alternate, as in the official app.
         assert_eq!(text_of("- one\n    - deep"), "• one\n    ◦ deep");
     }

@@ -42,6 +42,11 @@
   </supports>
 
   <releases>
+    <release version="0.6.0" date="2026-12-08">
+      <description>
+        <p>Messages look like the Mattermost app: full width with no bubbles, your own included, posts from the same person grouped, code in color with numbered lines (tap a block to see all of it and copy it), checkboxes, cards drawn as in the app, and your name highlighted in Mattermost's blue. Press and hold a message for Mattermost's options sheet with quick reactions. A message you send no longer shows twice for a moment.</p>
+      </description>
+    </release>
     <release version="0.5.5" date="2026-12-08">
       <description>
         <p>The message box grows to six lines and no longer hides the top line. Send works on the first tap and the keyboard stays up. The thread reply box brings up the keyboard. Back, a swipe from the edge and Escape all take you from a thread back to the channel. The down arrow takes you to the newest message.</p>
