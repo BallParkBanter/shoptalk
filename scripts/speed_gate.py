@@ -87,7 +87,8 @@ def latest_message():
 
 def find_mention():
     """Where the "@Anton Ivanov" mention is on screen (its teal highlight,
-    Onyx mentionHighlightBg #0D6E6E), as touch coordinates, or None."""
+    Indigo mentionHighlightBg #133A91 since 0.6.0, Onyx #0D6E6E before), as
+    touch coordinates, or None."""
     shot = "/tmp/sg-shot.png"
     subprocess.run(["/tmp/mbench/vshot.sh", shot], check=False)
     try:
@@ -97,7 +98,8 @@ def find_mention():
         return None
     px = im.load()
     hits = [(x, y) for y in range(110, 850, 2) for x in range(0, im.width, 2)
-            if abs(px[x, y][0] - 13) < 12 and abs(px[x, y][1] - 110) < 14 and abs(px[x, y][2] - 110) < 14]
+            if any(abs(px[x, y][0] - c[0]) < 12 and abs(px[x, y][1] - c[1]) < 14 and abs(px[x, y][2] - c[2]) < 14
+                   for c in ((19, 58, 145), (13, 110, 110)))]
     if len(hits) < 20:
         return None
     # The first highlight from the top; its middle.
@@ -287,6 +289,25 @@ def run(label, layout):
         time.sleep(2.2)
     step("linkswipes-end")
 
+    # A busy Markdown channel (shoptalk #19): code blocks, tables, lists,
+    # quotes, link previews and reactions in every screenful. Opened with the
+    # quick switcher, so no list position matters.
+    vm(f"{ENV}; wtype -M ctrl -k k -m ctrl")
+    time.sleep(1.2)
+    vm(f"{ENV}; wtype build-logs")
+    time.sleep(1.2)
+    vm(f"{ENV}; wtype -k Return")
+    time.sleep(3.5)
+    md_starts = [(230, 300), (300, 450), (150, 350), (230, 600), (330, 300),
+                 (200, 500), (260, 350), (150, 650), (300, 280), (230, 520)]
+    for i, (sx, sy) in enumerate(md_starts):
+        down = i % 2 == 0
+        ey = min(sy + 320, 840) if down else max(sy - 320, 130)
+        step(f"mdswipe-{i}-{sx}-{sy}")
+        touch(f"swipe {sx} {sy} {sx} {ey} 350")
+        time.sleep(2.2)
+    step("mdswipes-end")
+
     got = latest_message()
     stop()
     raw = vm(f"cat {LOG}")
@@ -451,6 +472,18 @@ def grade(raw, text, got, layout):
             links.append({"step": n, "found": True, "moved": moved})
     out["link_swipes"] = links
 
+    md = []
+    for t, n in steps:
+        if n.startswith("mdswipe-"):
+            a, b = window(steps, n)
+            fr = frames_in(a, b)
+            app = frames_in(a, b, 3)
+            md.append({"step": n, "moved": any(name == "feed" for ts, name, v in scrolls if a <= ts < b),
+                       "worst_work_ms": max(fr) if fr else 0, "over_16_7": sum(1 for v in fr if v > 16.7),
+                       "frames": len(fr), "worst_app_ms": max(app) if app else 0,
+                       "app_over_16_7": sum(1 for v in app if v > 16.7)})
+    out["md_swipes"] = md
+
     sp = [n for t, n in steps if n.startswith("startpage-")]
     out["start_page"] = sp[0].split("-", 1)[1] if sp else None
     def marks_in(name):
@@ -543,6 +576,20 @@ def table(label, r):
         rows.append(("Back from a thread", "to the channel",
                      "to the channel" if ok_back else ("to the list" if nv["back_left_channel"] else "nothing"),
                      "PASS" if ok_back else "FAIL"))
+    md = r.get("md_swipes") or []
+    if md:
+        moved = sum(1 for x in md if x["moved"])
+        rows.append(("Markdown channel: swipes that scrolled", "all", f"{moved} of {len(md)}",
+                     "PASS" if moved == len(md) else "FAIL"))
+        ww = max(x["worst_work_ms"] for x in md)
+        wo = sum(x["over_16_7"] for x in md)
+        nf = sum(x["frames"] for x in md)
+        rows.append(("Markdown frames, whole frame (VM draws in software)", "none > 16.7 ms",
+                     f"worst {ww:.1f} ms, {wo} of {nf} over", ok(ww, 16.7)))
+        wa = max(x["worst_app_ms"] for x in md)
+        ao = sum(x["app_over_16_7"] for x in md)
+        rows.append(("Markdown frames, app part (before drawing)", "none > 16.7 ms",
+                     f"worst {wa:.1f} ms, {ao} of {nf} over", ok(wa, 16.7)))
     ls = r.get("link_swipes") or []
     if ls:
         found = [x for x in ls if x["found"]]
