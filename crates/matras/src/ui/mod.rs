@@ -33,6 +33,7 @@ mod login;
 pub(crate) mod media;
 mod message;
 mod notify;
+mod post_sheet;
 mod profile;
 mod receipts;
 mod rhs;
@@ -7458,7 +7459,15 @@ impl Ui {
                         st.mentions.insert(0, post);
                         st.mentions.truncate(INBOX_PAGE as usize);
                     }
-                    if viewing {
+                    // The echo of our own send: the state has already swapped
+                    // the "sending" copy for it, but appending a row would
+                    // leave that copy on screen beside it until the next full
+                    // redraw (the message showed twice for a few seconds,
+                    // shoptalk #21). The feed is redrawn from state instead,
+                    // which diffs the one row in place.
+                    if viewing && is_mine && !row_post.pending_post_id.is_empty() {
+                        redraw_messages = true;
+                    } else if viewing {
                         // Under collapsed threads a reply never enters the
                         // feed; what changes there is the root's reply
                         // footer, and only if the root is on screen at all.

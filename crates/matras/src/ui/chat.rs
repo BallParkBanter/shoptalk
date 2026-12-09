@@ -2614,12 +2614,32 @@ pub(super) fn build_composer_frame(entry: &gtk::TextView) -> (gtk::Frame, gtk::L
             }
         }
     };
+    // Run after the frame, never inside it: this fires during layout, and
+    // resizing the box there made GTK lay the window out twice in the frame
+    // where the text wrapped (a typing frame went from ~9 ms to ~18 ms).
     let fit = std::rc::Rc::new(fit);
+    let fit_pending = std::rc::Rc::new(std::cell::Cell::new(false));
+    let fit_later = {
+        let fit = fit.clone();
+        let pending = fit_pending.clone();
+        std::rc::Rc::new(move || {
+            if pending.replace(true) {
+                return;
+            }
+            let fit = fit.clone();
+            let pending = pending.clone();
+            glib::idle_add_local_full(glib::Priority::LOW, move || {
+                pending.set(false);
+                fit();
+                glib::ControlFlow::Break
+            });
+        })
+    };
     scroller.vadjustment().connect_changed({
         let scroller = scroller.clone();
-        let fit = fit.clone();
+        let fit_later = fit_later.clone();
         move |adjustment| {
-            fit();
+            fit_later();
             let overflows = adjustment.upper() > adjustment.page_size() + 1.0;
             scroller.set_vscrollbar_policy(if overflows {
                 gtk::PolicyType::Automatic
@@ -2629,11 +2649,8 @@ pub(super) fn build_composer_frame(entry: &gtk::TextView) -> (gtk::Frame, gtk::L
         }
     });
     entry.buffer().connect_changed({
-        let fit = fit.clone();
-        move |_| {
-            let fit = fit.clone();
-            glib::idle_add_local_once(move || fit());
-        }
+        let fit_later = fit_later.clone();
+        move |_| fit_later()
     });
     let hint = gtk::Label::builder()
         .xalign(0.0)
@@ -2903,14 +2920,6 @@ pub(super) fn feed_pad(
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let class = format!("chat-pad-{}", NEXT.fetch_add(1, Ordering::Relaxed));
-    let provider = gtk::CssProvider::new();
-    if let Some(display) = gtk::gdk::Display::default() {
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-    }
 
     let height = Rc::new(Cell::new(-1));
     let update = {
@@ -2924,10 +2933,12 @@ pub(super) fn feed_pad(
             if height.replace(h) == h {
                 return;
             }
-            provider.load_from_string(&format!(
-                ".{class} {{ padding-bottom: {}px; }}",
-                h + FEED_END_GAP
-            ));
+            // Margins on the lists themselves (shoptalk #19): this used to
+            // reload a stylesheet for the whole display, which restyled every
+            // widget in the window each time the message box grew a line
+            // (9 to 23 ms frames while typing, depending on what was on
+            // screen).
+            set_pad(&class, h + FEED_END_GAP);
             if let Some((list, true)) = target() {
                 let items = list.model().map(|m| m.n_items()).unwrap_or(0);
                 scroll_list_to_newest(&list, items, "composer-resized");
@@ -2943,6 +2954,30 @@ pub(super) fn feed_pad(
 
 /// Gives a list the padding of a [`FeedPad`] and lets its scrolling lift the
 /// shadow of what floats over it.
+thread_local! {
+    /// Each pad's current height and the lists (and their scrollbars) that
+    /// carry it.
+    static PADS: RefCell<std::collections::HashMap<String, (i32, Vec<(glib::WeakRef<gtk::Widget>, glib::WeakRef<gtk::Widget>)>)>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+fn set_pad(class: &str, px: i32) {
+    PADS.with(|pads| {
+        let mut pads = pads.borrow_mut();
+        let entry = pads.entry(class.to_string()).or_insert((0, Vec::new()));
+        entry.0 = px;
+        entry.1.retain(|(l, _)| l.upgrade().is_some());
+        for (list, bar) in &entry.1 {
+            if let Some(list) = list.upgrade() {
+                list.set_margin_bottom(px);
+            }
+            if let Some(bar) = bar.upgrade() {
+                bar.set_margin_bottom(px);
+            }
+        }
+    });
+}
+
 pub(super) fn attach_pad(
     class: &str,
     bottom: &gtk::Box,
@@ -2951,6 +2986,17 @@ pub(super) fn attach_pad(
 ) {
     list.add_css_class(class);
     scroller.vscrollbar().add_css_class(class);
+    let bar = scroller.vscrollbar();
+    PADS.with(|pads| {
+        let mut pads = pads.borrow_mut();
+        let entry = pads.entry(class.to_string()).or_insert((0, Vec::new()));
+        list.set_margin_bottom(entry.0);
+        bar.set_margin_bottom(entry.0);
+        entry.1.push((
+            list.upcast_ref::<gtk::Widget>().downgrade(),
+            bar.downgrade(),
+        ));
+    });
     scroller.vadjustment().connect_value_changed({
         let bottom = bottom.downgrade();
         let scroller = scroller.downgrade();
@@ -3216,8 +3262,7 @@ fn build_feed_items(
     }
 
     let mut unread_drawn = false;
-    let mut last_author: Option<String> = None;
-    let mut last_at: Millis = 0;
+    let mut last_author: Option<&Post> = None;
     let mut last_day: Option<String> = None;
     let mut system_run: Vec<&Post> = Vec::new();
 
@@ -3246,17 +3291,14 @@ fn build_feed_items(
         }
 
         flush_system(&mut system_run, &mut items);
-        let author = state.borrow().author_name(post);
-        let grouped = last_author.as_deref() == Some(author.as_str())
-            && post.create_at.saturating_sub(last_at) < message::GROUPING_WINDOW_MS;
+        let grouped = last_author.is_some_and(|prev| message::continues(prev, post));
         items.push(FeedItem::Post {
             post: Rc::new(post.clone()),
             grouped,
             highlight: false,
             revision: post_revision(post, state),
         });
-        last_author = Some(author);
-        last_at = post.create_at;
+        last_author = Some(post);
     }
     flush_system(&mut system_run, &mut items);
     items
@@ -3285,9 +3327,8 @@ fn groups_with(prev: Option<&Post>, post: &Post, state: &SharedState) -> bool {
     let Some(prev) = prev else {
         return false;
     };
-    message::format_day(post.create_at) == message::format_day(prev.create_at)
-        && state.borrow().author_name(post) == state.borrow().author_name(prev)
-        && post.create_at.saturating_sub(prev.create_at) < message::GROUPING_WINDOW_MS
+    let _ = state;
+    message::continues(prev, post)
 }
 
 /// Colours a header button while its feature is on.
@@ -3408,7 +3449,8 @@ mod tests {
             ..Default::default()
         }]);
         let prev = post("u1", 1_000);
-        let next = post("u1", 1_000 + message::GROUPING_WINDOW_MS);
+        // Mattermost groups up to and including five minutes (`<=`).
+        let next = post("u1", 1_000 + message::GROUPING_WINDOW_MS + 1);
         assert!(!groups_with(Some(&prev), &next, &state));
     }
 

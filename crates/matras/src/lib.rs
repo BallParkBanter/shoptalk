@@ -16,6 +16,7 @@ mod background;
 mod cache;
 mod demo;
 mod emoji;
+mod highlight;
 mod markdown;
 mod nura;
 mod nura_import;

@@ -414,7 +414,7 @@ mod tests {
     fn the_body_is_text_without_markdown() {
         let mut post = posted("them", "O", &[]);
         post.post.message = "**Deploy** is _done_ & `green`, see [logs](https://x)".into();
-        assert_eq!(body(&post), "Deploy is done &  green , see logs");
+        assert_eq!(body(&post), "Deploy is done & green, see logs");
     }
 
     #[test]
