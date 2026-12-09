@@ -511,7 +511,8 @@ impl Inner {
             .config
             .get("SiteName")
             .map(str::trim)
-            .filter(|n| !n.is_empty())
+            // Mattermost's default name says nothing about which server.
+            .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case("Mattermost"))
             .map(str::to_string)
             .unwrap_or(host)
             .to_uppercase();
