@@ -202,6 +202,77 @@ impl ComposerField {
                 on_send(text);
             }
         });
+        // Before sending, the on-screen keyboard finishes the word being typed
+        // (autocorrect, homefront #11): FinishWord, then the field is read once
+        // the correction has landed (it settles for 30 ms) or 100 ms have
+        // passed. A second Send meanwhile is ignored, so nothing goes twice.
+        // Only on a touchscreen device; a desktop sends at once.
+        let submit = {
+            let send_now = submit.clone();
+            let entry = entry.clone();
+            let pending = Rc::new(std::cell::Cell::new(false));
+            Rc::new(move || {
+                if !super::has_touchscreen() {
+                    send_now();
+                    return;
+                }
+                if pending.replace(true) {
+                    super::touch_debug::log("send: already finishing a word, ignored");
+                    return;
+                }
+                let (send_now, entry, pending) = (send_now.clone(), entry.clone(), pending.clone());
+                super::touch_keyboard::finish_word(move || {
+                    let fired = Rc::new(std::cell::Cell::new(false));
+                    let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
+                    let settle: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+                    let fire = {
+                        let (fired, handler, settle, entry, send_now, pending) = (
+                            fired.clone(),
+                            handler.clone(),
+                            settle.clone(),
+                            entry.clone(),
+                            send_now.clone(),
+                            pending.clone(),
+                        );
+                        Rc::new(move || {
+                            if fired.replace(true) {
+                                return;
+                            }
+                            if let Some(id) = handler.borrow_mut().take() {
+                                entry.buffer().disconnect(id);
+                            }
+                            if let Some(id) = settle.borrow_mut().take() {
+                                id.remove();
+                            }
+                            pending.set(false);
+                            send_now();
+                        })
+                    };
+                    let id = entry.buffer().connect_changed({
+                        let (fire, settle) = (fire.clone(), settle.clone());
+                        move |_| {
+                            if let Some(id) = settle.borrow_mut().take() {
+                                id.remove();
+                            }
+                            let fire = fire.clone();
+                            let settle2 = settle.clone();
+                            *settle.borrow_mut() = Some(glib::timeout_add_local_once(
+                                std::time::Duration::from_millis(30),
+                                move || {
+                                    settle2.borrow_mut().take();
+                                    fire();
+                                },
+                            ));
+                        }
+                    });
+                    *handler.borrow_mut() = Some(id);
+                    glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(100),
+                        move || fire(),
+                    );
+                });
+            }) as Rc<dyn Fn()>
+        };
         send.connect_clicked({
             let submit = submit.clone();
             let entry = entry.clone();
