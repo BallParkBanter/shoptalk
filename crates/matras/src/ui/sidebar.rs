@@ -521,7 +521,9 @@ impl Inner {
             &groups,
             self.mode.get(),
             &self.folded,
-            !self.phone.get(),
+            // The open channel stays tinted on a phone too, as in the
+            // approved #14 mockup: back on the list, you see where you were.
+            true,
         );
         drop(st);
         self.switcher.refresh(&state, &avatars);

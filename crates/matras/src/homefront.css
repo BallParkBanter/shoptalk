@@ -574,6 +574,6 @@ listview.cl-under-tabs { padding-bottom: 92px; }
 .cl-fade { background-image: linear-gradient(to bottom, alpha(#000000, 0), #000000 70%); }
 /* shoptalk #8: spacing measured off Bo's Mattermost composer (3x screenshot):
    top edge to text 31 pt, text to buttons 40 pt, buttons to bottom 25 pt. */
-.composer-row.mm-composer { padding: 15px 8px 7px 8px; border-spacing: 0; }
+.composer-row.mm-composer { padding: 18px 8px 7px 8px; border-spacing: 0; }
 .mm-composer .chat-container { min-height: 36px; }
 .mm-composer .composer-actions { min-height: 36px; }
