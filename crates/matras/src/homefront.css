@@ -569,3 +569,11 @@ listview.cl-under-tabs { padding-bottom: 92px; }
 .post-sheet .sheet-option image { -gtk-icon-size: 24px; color: rgba(221, 223, 228, 0.64); }
 .post-sheet .sheet-option.destructive, .post-sheet .sheet-option.destructive image { color: #D24B4E; }
 .post-sheet separator { margin: 4px 0; background: rgba(221, 223, 228, 0.1); }
+
+/* shoptalk #14: the list fades to black above the tab bar, as in the mockup. */
+.cl-fade { background-image: linear-gradient(to bottom, alpha(#000000, 0), #000000 70%); }
+/* shoptalk #8: spacing measured off Bo's Mattermost composer (3x screenshot):
+   top edge to text 31 pt, text to buttons 40 pt, buttons to bottom 25 pt. */
+.composer-row.mm-composer { padding: 18px 8px 7px 8px; border-spacing: 0; }
+.mm-composer .chat-container { min-height: 36px; }
+.mm-composer .composer-actions { min-height: 36px; }
