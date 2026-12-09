@@ -88,6 +88,30 @@ def latest_message():
     return posts[-1]["message"] if posts else ""
 
 
+def find_replies():
+    """Where the "42 replies" link is on screen (link blue #5D89EA, the only
+    blue text in the gate's conversation), as touch coordinates, or None."""
+    shot = "/tmp/sg-replies.png"
+    subprocess.run(VM + ["export XDG_RUNTIME_DIR=/run/user/10000 WAYLAND_DISPLAY=wayland-0; "
+                         "grim /tmp/sg-shot.png"], check=False, capture_output=True)
+    subprocess.run(["scp", "-P", "2223", "-q", "bobray@127.0.0.1:/tmp/sg-shot.png", shot], check=False)
+    try:
+        from PIL import Image
+        im = Image.open(shot).convert("RGB")
+    except Exception:
+        return None
+    px = im.load()
+    hits = [(x, y) for y in range(110, 840, 2) for x in range(0, im.width // 2, 2)
+            if abs(px[x, y][0] - 93) < 22 and abs(px[x, y][1] - 137) < 22 and abs(px[x, y][2] - 234) < 22]
+    if len(hits) < 15:
+        return None
+    top = min(y for _, y in hits)
+    band = [(x, y) for x, y in hits if y < top + 20]
+    xs = sorted(x for x, _ in band)
+    ys = sorted(y for _, y in band)
+    return xs[len(xs) // 2], ys[len(ys) // 2]
+
+
 def find_mention():
     """Where the "@Anton Ivanov" mention is on screen (its teal highlight,
     Indigo mentionHighlightBg #133A91 since 0.6.0, Onyx #0D6E6E before), as
@@ -228,7 +252,10 @@ def run(label, layout):
     touch(f"tap {L['msg_text'][0]} {L['msg_text'][1]} 80")
     time.sleep(2)
     step("nav-open-replies")
-    touch(f"tap {L['replies'][0]} {L['replies'][1]} 80")
+    # Found on screen: a cached channel comes back where it was left, so the
+    # link is not always at the same place.
+    rx2, ry2 = find_replies() or L["replies"]
+    touch(f"tap {rx2} {ry2} 80")
     time.sleep(2.5)
     step("nav-back")
     touch(f"tap {L['back'][0]} {L['back'][1]} 80")

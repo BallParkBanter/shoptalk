@@ -2920,14 +2920,6 @@ pub(super) fn feed_pad(
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let class = format!("chat-pad-{}", NEXT.fetch_add(1, Ordering::Relaxed));
-    let provider = gtk::CssProvider::new();
-    if let Some(display) = gtk::gdk::Display::default() {
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-    }
 
     let height = Rc::new(Cell::new(-1));
     let update = {
@@ -2941,10 +2933,12 @@ pub(super) fn feed_pad(
             if height.replace(h) == h {
                 return;
             }
-            provider.load_from_string(&format!(
-                ".{class} {{ padding-bottom: {}px; }}",
-                h + FEED_END_GAP
-            ));
+            // Margins on the lists themselves (shoptalk #19): this used to
+            // reload a stylesheet for the whole display, which restyled every
+            // widget in the window each time the message box grew a line
+            // (9 to 23 ms frames while typing, depending on what was on
+            // screen).
+            set_pad(&class, h + FEED_END_GAP);
             if let Some((list, true)) = target() {
                 let items = list.model().map(|m| m.n_items()).unwrap_or(0);
                 scroll_list_to_newest(&list, items, "composer-resized");
@@ -2960,6 +2954,30 @@ pub(super) fn feed_pad(
 
 /// Gives a list the padding of a [`FeedPad`] and lets its scrolling lift the
 /// shadow of what floats over it.
+thread_local! {
+    /// Each pad's current height and the lists (and their scrollbars) that
+    /// carry it.
+    static PADS: RefCell<std::collections::HashMap<String, (i32, Vec<(glib::WeakRef<gtk::Widget>, glib::WeakRef<gtk::Widget>)>)>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+fn set_pad(class: &str, px: i32) {
+    PADS.with(|pads| {
+        let mut pads = pads.borrow_mut();
+        let entry = pads.entry(class.to_string()).or_insert((0, Vec::new()));
+        entry.0 = px;
+        entry.1.retain(|(l, _)| l.upgrade().is_some());
+        for (list, bar) in &entry.1 {
+            if let Some(list) = list.upgrade() {
+                list.set_margin_bottom(px);
+            }
+            if let Some(bar) = bar.upgrade() {
+                bar.set_margin_bottom(px);
+            }
+        }
+    });
+}
+
 pub(super) fn attach_pad(
     class: &str,
     bottom: &gtk::Box,
@@ -2968,6 +2986,17 @@ pub(super) fn attach_pad(
 ) {
     list.add_css_class(class);
     scroller.vscrollbar().add_css_class(class);
+    let bar = scroller.vscrollbar();
+    PADS.with(|pads| {
+        let mut pads = pads.borrow_mut();
+        let entry = pads.entry(class.to_string()).or_insert((0, Vec::new()));
+        list.set_margin_bottom(entry.0);
+        bar.set_margin_bottom(entry.0);
+        entry.1.push((
+            list.upcast_ref::<gtk::Widget>().downgrade(),
+            bar.downgrade(),
+        ));
+    });
     scroller.vadjustment().connect_value_changed({
         let bottom = bottom.downgrade();
         let scroller = scroller.downgrade();
