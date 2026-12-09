@@ -478,16 +478,17 @@ fn attach_menu(root: &gtk::Box, menu: MenuHook) {
     });
     root.add_controller(click);
     // A press that turns into the menu must not also open the channel: the
-    // gesture claims the touch, which cancels the list's own click.
-    let long_press = gtk::GestureLongPress::new();
-    long_press.set_touch_only(true);
-    long_press.connect_pressed(move |gesture, x, y| {
-        if let Some(widget) = gesture.widget() {
-            gesture.set_state(gtk::EventSequenceState::Claimed);
-            open(&widget, x, y);
-        }
-    });
-    root.add_controller(long_press);
+    // gesture claims the touch, which cancels the list's own click. Only a
+    // resting finger opens it; a moving one scrolls the list (backroom #20).
+    let weak_root = root.downgrade();
+    super::press::LongPress::new()
+        .delay_ms(500)
+        .on_fire(move |x, y| {
+            if let Some(widget) = weak_root.upgrade() {
+                open(widget.upcast_ref(), x, y);
+            }
+        })
+        .attach(root);
 }
 
 /// Folded categories, kept on this device only (the Mattermost app keeps them
