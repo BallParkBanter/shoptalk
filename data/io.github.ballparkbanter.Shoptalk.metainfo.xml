@@ -44,7 +44,7 @@
   <releases>
     <release version="0.6.2" date="2026-12-09">
       <description>
-        <p>The "Write to" hint in the message box goes away on the first letter, also while the on-screen keyboard is still suggesting the word.</p>
+        <p>The "Write to" hint in the message box goes away on the first letter, also while the on-screen keyboard is still suggesting the word. With the on-screen keyboard, Enter starts a new line; only the Send button sends.</p>
       </description>
     </release>
     <release version="0.6.1" date="2026-12-09">
