@@ -425,7 +425,15 @@ pub fn build(
         .hexpand(true)
         .build();
     if !options.grouped {
-        let name = gtk::Button::builder().label(&author_name).build();
+        // A long name is cut with "…", as the app cuts it, so the time and
+        // the BOT tag stay on the line.
+        let name_label = gtk::Label::builder()
+            .label(&author_name)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .xalign(0.0)
+            .build();
+        let name = gtk::Button::builder().child(&name_label).build();
+        name.set_hexpand(false);
         name.add_css_class("flat");
         name.add_css_class("author-button");
         name.connect_clicked({
@@ -1214,7 +1222,7 @@ fn attachment_card(
 ) -> gtk::Widget {
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
+        .spacing(12)
         .build();
 
     let line = |text: &str, classes: &[&str]| {
@@ -1275,7 +1283,7 @@ fn attachment_card(
         }
         let cell = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
+            .spacing(0)
             .hexpand(true)
             .build();
         if !field.title.is_empty() {

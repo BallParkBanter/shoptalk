@@ -527,13 +527,18 @@ listview.cl-under-tabs { padding-bottom: 92px; }
   font-size: 16px; font-weight: 600; color: #DDDFE4; }
 .message-row .message-timestamp { font-size: 12px; opacity: 0.5; }
 .message-row .bot-tag {
-  font-size: 10px; font-weight: 600; padding: 0 4px; border-radius: 4px;
+  font-size: 12px; font-weight: 600; padding: 1px 5px; border-radius: 4px;
   background: rgba(221, 223, 228, 0.08); color: #DDDFE4; }
+/* Webhook cards (Seerr): the post's text sizes inside, as the app draws them. */
+.message-row .attachment-card .message-body,
+.message-row .attachment-card label { font-size: 16px; line-height: 1.5; color: #DDDFE4; }
+.message-row .attachment-card .attachment-title { font-size: 16px; font-weight: 600; }
+.message-row .attachment-card .attachment-field-title { font-weight: 600; }
 /* Code blocks: Solarized Dark (Indigo's code theme), square-ish corners,
    lines not wrapped, "+N more lines" under the block. */
 .code-block { background: #002B36; border: 1px solid rgba(221, 223, 228, 0.15); border-radius: 3px; }
 .code-block .message-code, .code-view .message-code {
-  font-size: 13px; line-height: 1.9; padding: 5px 8px; color: #839496; }
+  font-size: 14px; line-height: 2.3; padding: 4px 8px; color: #839496; }
 .code-view, .code-view > viewport { background: #002B36; }
 .code-block .code-language {
   font-size: 12px; color: #FFFFFF; background: alpha(#182339, 0.8);

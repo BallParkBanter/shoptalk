@@ -228,7 +228,8 @@ pub fn line(language: &str, text: &str, in_block: &mut bool) -> String {
                 Some(META)
             } else if next == Some('(') {
                 Some(CALL)
-            } else if word.chars().next().is_some_and(char::is_uppercase)
+            } else if !language.is_empty()
+                && word.chars().next().is_some_and(char::is_uppercase)
                 && word.chars().any(char::is_lowercase)
             {
                 Some(TYPE)

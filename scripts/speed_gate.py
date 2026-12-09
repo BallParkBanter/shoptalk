@@ -90,7 +90,12 @@ def find_mention():
     Indigo mentionHighlightBg #133A91 since 0.6.0, Onyx #0D6E6E before), as
     touch coordinates, or None."""
     shot = "/tmp/sg-shot.png"
-    subprocess.run(["/tmp/mbench/vshot.sh", shot], check=False)
+    # From inside the VM (grim): the host-side QMP screenshot needs a socket
+    # in /tmp that does not survive /tmp being cleaned.
+    subprocess.run(VM + ["export XDG_RUNTIME_DIR=/run/user/10000 WAYLAND_DISPLAY=wayland-0; "
+                         "grim /tmp/sg-shot.png"], check=False, capture_output=True)
+    subprocess.run(["scp", "-P", "2223", "-q", "bobray@127.0.0.1:/tmp/sg-shot.png", shot],
+                   check=False)
     try:
         from PIL import Image
         im = Image.open(shot).convert("RGB")
