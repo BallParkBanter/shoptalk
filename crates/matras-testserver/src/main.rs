@@ -58,6 +58,8 @@ const FIELD: &str = "cccccccccccccccccccccfield";
 const SEERR: &str = "cccccccccccccccccccccseerr";
 const FAMILY: &str = "ccccccccccccccccccccfamily";
 const BUILDLOG: &str = "cccccccccccccccccccbuildlg";
+/// A channel with no messages at all (shoptalk #24).
+const QUIET: &str = "ccccccccccccccccccccquiet0";
 const DM_MIKK: &str = "cccccccccccccccccccccdmmik";
 const DM_SARA: &str = "cccccccccccccccccccccdmsar";
 
@@ -98,6 +100,7 @@ const EXTRA: &[(&str, &str, &str, &str, i64, i64, i64, bool)] = &[
         0,
         false,
     ),
+    (QUIET, "quiet-room", "quiet-room", "O", 0, 0, 0, false),
 ];
 
 fn extra(
@@ -570,7 +573,7 @@ async fn categories() -> Json<Value> {
              "muted": false, "collapsed": false, "channel_ids": channels},
             {"id": "apps_cat", "user_id": ME, "team_id": TEAM, "sort_order": 15,
              "sorting": "alpha", "type": "custom", "display_name": "Apps",
-             "muted": false, "collapsed": false, "channel_ids": [SEERR, FAMILY, BUILDLOG]},
+             "muted": false, "collapsed": false, "channel_ids": [SEERR, FAMILY, BUILDLOG, QUIET]},
             {"id": "dm_cat", "user_id": ME, "team_id": TEAM, "sort_order": 20,
              "sorting": "recent", "type": "direct_messages", "display_name": "Direct Messages",
              "muted": false, "collapsed": false, "channel_ids": [DM_LENA, DM_MIKK, DM_SARA]}

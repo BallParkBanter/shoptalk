@@ -1615,6 +1615,25 @@ fn build_session_ui(
         let sync = Rc::new(sync);
         let s = sync.clone();
         overlay.connect_show_sidebar_notify(move |_| s());
+        // An edge swipe closes the panel without going through the action;
+        // focus must not fall into the message box then either (#23).
+        overlay.connect_show_sidebar_notify({
+            let split = split.downgrade();
+            let window = window.downgrade();
+            move |o| {
+                let (Some(split), Some(window)) = (split.upgrade(), window.upgrade()) else {
+                    return;
+                };
+                if !o.shows_sidebar()
+                    && o.is_collapsed()
+                    && split.is_collapsed()
+                    && has_touchscreen()
+                {
+                    gtk::prelude::GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
+                    touch_keyboard::osk_set_visible(false);
+                }
+            }
+        });
         let s = sync.clone();
         overlay.connect_collapsed_notify(move |_| s());
         split.connect_collapsed_notify(move |_| sync());
@@ -6440,6 +6459,7 @@ impl Ui {
             }
             Action::CloseRightPanel => {
                 framelog::mark("panel-closed");
+                self.drop_focus_on_phone();
                 self.right.set_mode(PanelMode::Hidden);
                 self.overlay.set_show_sidebar(false);
             }
@@ -6659,6 +6679,21 @@ impl Ui {
     /// rate for gtk-cursor-blink-timeout (10 s by default) after every channel
     /// switch, which on a phone holds the CPU busy long after the switch.
     /// Tapping the composer focuses it as usual.
+    /// On a phone, nothing keeps keyboard focus and the keyboard goes down
+    /// (shoptalk #23): closing a thread hid the widget that had focus, GTK
+    /// passed it on to the next text field, the channel's message box, and
+    /// the keyboard came up over a conversation nobody was typing in. The
+    /// Mattermost app returns from a thread with the keyboard down.
+    fn drop_focus_on_phone(&self) {
+        if !has_touchscreen() || !self.split.is_collapsed() {
+            return;
+        }
+        framelog::mark("focus-dropped");
+        touch_debug::log("panel closed: focus dropped, keyboard down");
+        gtk::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
+        touch_keyboard::osk_set_visible(false);
+    }
+
     fn focus_composer_on_open(&self) {
         if !self.split.is_collapsed() {
             self.chat.focus_composer();
