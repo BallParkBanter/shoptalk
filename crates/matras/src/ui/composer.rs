@@ -318,18 +318,14 @@ impl ComposerField {
                     return glib::Propagation::Stop;
                 }
                 let enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
-                // With the on-screen keyboard up, Enter is a new line and only
-                // the Send button sends, as in the Mattermost app (shoptalk
-                // #26: a half-typed message went out on Enter). A hardware
-                // keyboard keeps Enter to send, Shift+Enter for a line.
-                let osk_up = super::has_touchscreen()
-                    && controller
-                        .widget()
-                        .and_then(|w| w.root())
-                        .and_downcast::<gtk::Window>()
-                        .is_some_and(|w| w.height() > 0 && w.height() < 640);
-                if enter && osk_up {
-                    super::touch_debug::log("enter with the keyboard up: new line");
+                // On a touchscreen device (the phone), Enter is always a new
+                // line and only the Send button sends, as in the Mattermost
+                // app (shoptalk #26: a half-typed message went out on Enter).
+                // This used to also need a short window (keyboard up), which
+                // a tall phone screen can miss. Without a touchscreen, Enter
+                // sends and Shift+Enter makes a new line.
+                if enter && super::has_touchscreen() {
+                    super::touch_debug::log("enter on a touchscreen: new line");
                     return glib::Propagation::Proceed;
                 }
                 if enter && !modifier.contains(gtk::gdk::ModifierType::SHIFT_MASK) {

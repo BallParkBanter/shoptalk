@@ -42,6 +42,7 @@
   </supports>
 
   <releases>
+    <release version="0.6.6" date="2026-12-09"/>
     <release version="0.6.5" date="2026-12-09">
       <description>
         <p>Press, pause and drag now scrolls the conversation and the channel list; only a finger held still opens the menu. The on-screen keyboard corrects the last word before a message is sent.</p>
