@@ -458,8 +458,8 @@ fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
     // No vertical margin: a margin shrinks the list inside the scroller
     // and it clips rows there, short of the window's bottom edge. The
     // gaps are padding (style.css and `pad_under`), which rows scroll in.
-    message_list.set_margin_start(12);
-    message_list.set_margin_end(12);
+    message_list.set_margin_start(4);
+    message_list.set_margin_end(4);
 
     let scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)

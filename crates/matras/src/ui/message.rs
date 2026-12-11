@@ -376,7 +376,7 @@ pub fn build(
 
     let row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(10)
+        .spacing(8)
         .margin_top(if options.grouped { 0 } else { 10 })
         .build();
     // Tagged with its post id so the feed can be scrolled to a particular
@@ -921,8 +921,8 @@ const BUBBLE_CHARS: i32 = 90;
 /// the small size (Body 75).
 const EDITED_MARKUP: &str = " <span size=\"small\" fgalpha=\"50%\">Edited</span>";
 
-/// The face beside a message (the approved sheet's 32 px).
-const AVATAR: i32 = 32;
+/// The face beside a message: 28 px (the approved sheet had 32; shoptalk #29 tightened the column).
+const AVATAR: i32 = 28;
 
 /// The post menu on a right click, or a long press on a touchscreen — the
 /// hover bar never shows without a pointer. Built on first use, like the
@@ -3384,7 +3384,7 @@ fn render_system_text(text: &str, state: &SharedState, actions: &MessageActions)
     let label = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
-        .margin_start(52)
+        .margin_start(36)
         .build();
     match crate::markdown::parse_with(text, &known).first() {
         Some(crate::markdown::Block::Text(markup) | crate::markdown::Block::Quote(markup)) => {

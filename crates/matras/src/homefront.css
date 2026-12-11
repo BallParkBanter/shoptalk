@@ -515,14 +515,14 @@ listview.cl-under-tabs { padding-bottom: 92px; }
 .cl-tabs .cl-tab.cl-tab-on { color: #5D89EA; }
 
 /* ── shoptalk #19: posts as the Mattermost app draws them ───────────────
-   mattermost-mobile post_list/post: 16 px side padding, 32 px picture and
-   10 px gap, name Body 200 SemiBold, time Body 75 at 50 %, message Body 200
-   (16/24). Colors: Bo's Indigo theme (centerChannelColor #DDDFE4, links
+   based on mattermost-mobile post_list/post (16 px side padding, 32 px picture,
+   10 px gap), tightened for Bo's phone in shoptalk #29: 8 px padding, 28 px picture, 8 px gap, name Body 200 SemiBold, time Body 75 at 50 %, message Body 200
+   (16 px; line spacing 1.3 since shoptalk #29, was 16/24). Colors: Bo's Indigo theme (centerChannelColor #DDDFE4, links
    #5D89EA, buttonBg #4A7CE8, newMessageSeparator #81A3EF); the background
    stays Shoptalk's black (shoptalk #6). No bubbles, your own posts included. */
-.message-row { padding: 0 16px; color: #DDDFE4; }
+.message-row { padding: 0 8px; color: #DDDFE4; }
 .message-row .post-message .message-body,
-.message-row .post-message label.message-body { font-size: 16px; line-height: 1.5; color: #DDDFE4; }
+.message-row .post-message label.message-body { font-size: 16px; line-height: 1.3; color: #DDDFE4; }
 .message-row .author-button, .message-row .author-button label {
   font-size: 16px; font-weight: 600; color: #DDDFE4; }
 .message-row .message-timestamp { font-size: 12px; opacity: 0.5; }
@@ -531,7 +531,7 @@ listview.cl-under-tabs { padding-bottom: 92px; }
   background: rgba(221, 223, 228, 0.08); color: #DDDFE4; }
 /* Webhook cards (Seerr): the post's text sizes inside, as the app draws them. */
 .message-row .attachment-card .message-body,
-.message-row .attachment-card label { font-size: 16px; line-height: 1.5; color: #DDDFE4; }
+.message-row .attachment-card label { font-size: 16px; line-height: 1.3; color: #DDDFE4; }
 .message-row .attachment-card .attachment-title { font-size: 16px; font-weight: 600; }
 .message-row .attachment-card .attachment-field-title { font-weight: 600; }
 /* Code blocks: Solarized Dark (Indigo's code theme), square-ish corners,
