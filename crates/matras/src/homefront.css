@@ -536,7 +536,8 @@ listview.cl-under-tabs { padding-bottom: 92px; }
 .message-row .attachment-card .attachment-field-title { font-weight: 600; }
 /* Code blocks: Solarized Dark (Indigo's code theme), square-ish corners,
    lines not wrapped, "+N more lines" under the block. */
-.code-block { background: #002B36; border: 1px solid rgba(221, 223, 228, 0.15); border-radius: 3px; }
+.code-block { background: #002B36; border: 1px solid rgba(221, 223, 228, 0.15); border-radius: 3px;
+  margin-right: 8px; } /* a little air before the screen edge (shoptalk #32) */
 .code-block .message-code, .code-view .message-code {
   font-size: 14px; line-height: 2.3; padding: 4px 8px; color: #839496; }
 .code-view, .code-view > viewport { background: #002B36; }
