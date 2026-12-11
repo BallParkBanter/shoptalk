@@ -947,6 +947,10 @@ impl Switcher {
         avatar_dot.set_size_request(header_dot, header_dot);
         let avatar_stack = gtk::Overlay::builder().child(&avatar).build();
         avatar_stack.add_overlay(&avatar_dot);
+        // Keep the overlay the avatar's size, not stretched by the tab bar:
+        // the dot is End/End of the overlay, so it must hug the 30px face.
+        avatar_stack.set_halign(gtk::Align::Center);
+        avatar_stack.set_valign(gtk::Align::Center);
 
         let button = gtk::MenuButton::builder()
             .child(&avatar_stack)
@@ -960,6 +964,8 @@ impl Switcher {
         let account_dot = presence_dot(account_avatar.size());
         let account_stack = gtk::Overlay::builder().child(&account_avatar).build();
         account_stack.add_overlay(&account_dot);
+        account_stack.set_halign(gtk::Align::Center);
+        account_stack.set_valign(gtk::Align::Center);
         let name = gtk::Label::builder().xalign(0.0).build();
         name.add_css_class("heading");
         let username = gtk::Label::builder().xalign(0.0).build();
