@@ -11,6 +11,28 @@
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
+/// A table column's alignment, as the header's `:---` / `:---:` / `---:` sets
+/// it (shoptalk #13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    /// No marker on the column: left.
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+impl From<pulldown_cmark::Alignment> for Align {
+    fn from(a: pulldown_cmark::Alignment) -> Self {
+        match a {
+            pulldown_cmark::Alignment::None => Align::None,
+            pulldown_cmark::Alignment::Left => Align::Left,
+            pulldown_cmark::Alignment::Center => Align::Center,
+            pulldown_cmark::Alignment::Right => Align::Right,
+        }
+    }
+}
+
 /// The URL scheme mentions are rendered with. Not a real scheme — it exists so
 /// a link handler can tell "open this person" from "open this web page".
 pub const MENTION_SCHEME: &str = "mm-mention:";
@@ -35,10 +57,12 @@ pub enum Block {
     Quote(String),
     /// A fenced or indented code block, and its language when it named one.
     Code { language: String, text: String },
-    /// A table: each cell is Pango markup, the header row apart.
+    /// A table: each cell is Pango markup, the header row apart, and each
+    /// column's alignment from the header's markers.
     Table {
         header: Vec<String>,
         rows: Vec<Vec<String>>,
+        align: Vec<Align>,
     },
 }
 
@@ -68,9 +92,10 @@ pub fn parse_with(message: &str, known: &dyn Fn(&str) -> Option<String>) -> Vec<
     // Per open list: the next number of a numbered list, `None` for bullets.
     let mut numbers: Vec<Option<u64>> = Vec::new();
     let mut quote_depth: usize = 0;
-    // The table being read: its rows so far, and where in `text` the current
-    // cell started (cells are written into `text` like any prose, then cut).
-    let mut table: Option<Vec<Vec<String>>> = None;
+    // The table being read: its column alignments and rows so far, and where
+    // in `text` the current cell started (cells are written into `text` like
+    // any prose, then cut).
+    let mut table: Option<(Vec<Align>, Vec<Vec<String>>)> = None;
     let mut cell_start = 0;
 
     let flush = |text: &mut String, blocks: &mut Vec<Block>| {
@@ -222,31 +247,33 @@ pub fn parse_with(message: &str, known: &dyn Fn(&str) -> Option<String>) -> Vec<
                     text.push('\n');
                 }
             }
-            // A table is a block of its own, drawn as a grid.
-            Event::Start(Tag::Table(_)) => {
+            // A table is a block of its own, drawn as a grid. The parser
+            // names each column's alignment from the header's markers.
+            Event::Start(Tag::Table(alignments)) => {
                 flush(&mut text, &mut blocks);
-                table = Some(Vec::new());
+                let align = alignments.into_iter().map(Align::from).collect();
+                table = Some((align, Vec::new()));
             }
             Event::Start(Tag::TableHead) | Event::Start(Tag::TableRow) => {
-                if let Some(rows) = table.as_mut() {
+                if let Some((_, rows)) = table.as_mut() {
                     rows.push(Vec::new());
                 }
             }
             Event::Start(Tag::TableCell) => cell_start = text.len(),
             Event::End(TagEnd::TableCell) => {
                 let cell = text.split_off(cell_start.min(text.len()));
-                if let Some(row) = table.as_mut().and_then(|rows| rows.last_mut()) {
+                if let Some(row) = table.as_mut().and_then(|(_, rows)| rows.last_mut()) {
                     row.push(cell.trim().to_string());
                 }
             }
             Event::End(TagEnd::Table) => {
-                if let Some(mut rows) = table.take() {
+                if let Some((align, mut rows)) = table.take() {
                     let header = if rows.is_empty() {
                         Vec::new()
                     } else {
                         rows.remove(0)
                     };
-                    blocks.push(Block::Table { header, rows });
+                    blocks.push(Block::Table { header, rows, align });
                 }
                 text.clear();
             }
@@ -699,7 +726,7 @@ mod tests {
         let blocks =
             parse("before\n\n| a | **b** |\n| - | - |\n| 1 | [2](https://x.org) |\n\nafter");
         assert!(matches!(&blocks[0], Block::Text(t) if t == "before"));
-        let Block::Table { header, rows } = &blocks[1] else {
+        let Block::Table { header, rows, .. } = &blocks[1] else {
             panic!("no table in {blocks:?}");
         };
         assert_eq!(header, &["a", "<b>b</b>"]);
@@ -711,6 +738,22 @@ mod tests {
             ]]
         );
         assert!(matches!(&blocks[2], Block::Text(t) if t == "after"));
+    }
+
+    #[test]
+    fn a_table_keeps_each_column_alignment() {
+        // `:--` left, `:-:` center, `--:` right (shoptalk #13).
+        let blocks = parse("| a | b | c |\n|:--|:-:|--:|\n| 1 | 2 | 3 |");
+        let Block::Table { align, .. } = &blocks[0] else {
+            panic!("no table in {blocks:?}");
+        };
+        assert_eq!(align, &[Align::Left, Align::Center, Align::Right]);
+        // No markers on the column at all: left.
+        let blocks = parse("| a | b |\n| - | - |\n| 1 | 2 |");
+        let Block::Table { align, .. } = &blocks[0] else {
+            panic!("no table in {blocks:?}");
+        };
+        assert_eq!(align, &[Align::None, Align::None]);
     }
 
     #[test]

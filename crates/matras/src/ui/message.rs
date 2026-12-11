@@ -2196,7 +2196,9 @@ fn render_block(
             ));
             quote.upcast()
         }
-        crate::markdown::Block::Table { header, rows } => table(&header, &rows, actions),
+        crate::markdown::Block::Table { header, rows, align } => {
+            table(&header, &rows, &align, actions)
+        }
         crate::markdown::Block::Code { text, language } => code_block(&text, &language),
     }
 }
@@ -2311,14 +2313,20 @@ fn code_at(row: &gtk::Widget, x: f64, y: f64) -> Option<String> {
 }
 
 /// A Markdown table as a grid with ruled cells, the header apart and the
-/// rows banded, as the web client draws one.
+/// rows banded, as the web client draws one. Each column is aligned as the
+/// header's markers say: none or `:--` left, `:-:` center, `--:` right.
 ///
 /// Each column is a fixed number of characters wide — its longest cell, up
 /// to a limit past which cells wrap. A cell whose height depends on how wide
 /// it is asked to be makes GtkGrid's sizes disagree with themselves, and the
 /// feed then gave the row the height of a letter-wide table. A table wider
 /// than the pane scrolls sideways rather than widening the conversation.
-fn table(header: &[String], rows: &[Vec<String>], actions: &MessageActions) -> gtk::Widget {
+fn table(
+    header: &[String],
+    rows: &[Vec<String>],
+    align: &[crate::markdown::Align],
+    actions: &MessageActions,
+) -> gtk::Widget {
     const MIN_CHARS: i32 = 4;
     const MAX_CHARS: i32 = 28;
     let all: Vec<&[String]> = std::iter::once(header)
@@ -2381,8 +2389,16 @@ fn table(header: &[String], rows: &[Vec<String>], actions: &MessageActions) -> g
     grid.add_css_class("md-table");
     for (r, row) in all.iter().enumerate() {
         for (c, width) in widths.iter().enumerate() {
+            // The column's alignment, as the header's markers set it (shoptalk
+            // #13): none or `:--` left, `:-:` center, `--:` right.
+            let (xalign, justify) = match align.get(c) {
+                Some(crate::markdown::Align::Center) => (0.5, gtk::Justification::Center),
+                Some(crate::markdown::Align::Right) => (1.0, gtk::Justification::Right),
+                _ => (0.0, gtk::Justification::Left),
+            };
             let cell = gtk::Label::builder()
-                .xalign(0.0)
+                .xalign(xalign)
+                .justify(justify)
                 .yalign(0.5)
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
