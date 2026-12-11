@@ -166,44 +166,57 @@ impl Post {
     }
 }
 
+
+/// Mattermost sends `null` for a card's empty parts (`"fields": null` from a
+/// bot's webhook post). `#[serde(default)]` only covers a missing key, and a
+/// `null` made the whole card list fail to parse, so the post drew nothing
+/// but its header (shoptalk #31).
+fn null_as_default<'de, D, T>(de: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(de)?.unwrap_or_default())
+}
+
 /// A rich card attached to a post (`model.SlackAttachment`). Named for its
 /// Slack ancestry, which is also why the field names are what they are.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct MessageAttachment {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub fallback: String,
     /// A CSS colour for the stripe down the side, when the sender set one.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub color: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub pretext: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub text: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub author_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub title_link: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub fields: Vec<AttachmentField>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub footer: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub image_url: String,
     /// A small picture beside the text (a poster, a logo).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub thumb_url: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct AttachmentField {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub title: String,
     /// Free-form: a string, a number, or occasionally a nested object.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub value: serde_json::Value,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub short: bool,
 }
 
@@ -618,5 +631,23 @@ mod tests {
             serde_json::from_str(&format!("{{\"{team}\": []}}")).unwrap();
         assert!(empty.for_team(team).is_empty());
         assert!(empty.direct_channels().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod null_card_tests {
+    use super::*;
+
+    #[test]
+    fn card_with_null_parts_still_parses() {
+        let post: Post = serde_json::from_value(serde_json::json!({
+            "id": "p", "message": "",
+            "props": {"attachments": [{"id": 0, "text": "**Update failed**", "fields": null,
+                "ts": null, "title": "", "color": "#D24B4B"}]}
+        })).unwrap();
+        let cards = post.attachments();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].text, "**Update failed**");
+        assert!(cards[0].fields.is_empty());
     }
 }
