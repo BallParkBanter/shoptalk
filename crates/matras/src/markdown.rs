@@ -115,10 +115,20 @@ pub fn parse_with(message: &str, known: &dyn Fn(&str) -> Option<String>) -> Vec<
     };
 
     let mut in_link = false;
+    // While inside ![alt](url): the picture is drawn by the message row
+    // (inline_image_urls), so the alt text is dropped from the sentence
+    // rather than spelled into it (shoptalk #13).
+    let mut in_image = false;
     // Consecutive text, gathered: the parser splits a run at every `_` or
     // `*` that might have opened emphasis, which cut a URL in two.
     let mut prose = String::new();
     for event in Parser::new_ext(message, options) {
+        if in_image {
+            if let Event::End(TagEnd::Image) = event {
+                in_image = false;
+            }
+            continue;
+        }
         if let (Event::Text(t), None, false) = (&event, code.as_ref(), in_link) {
             prose.push_str(t);
             continue;
@@ -170,6 +180,17 @@ pub fn parse_with(message: &str, known: &dyn Fn(&str) -> Option<String>) -> Vec<
             Event::End(TagEnd::Link) => {
                 in_link = false;
                 text.push_str("</a>");
+            }
+            // The picture itself is already shown under the post, so the alt
+            // text carries nothing the reader is missing; only the words
+            // around it stay (shoptalk #13).
+            // Only pictures the message row can show (http/https, as
+            // inline_image_urls draws them); any other image keeps its alt
+            // text in the sentence so nothing disappears.
+            Event::Start(Tag::Image { dest_url, .. })
+                if dest_url.starts_with("http://") || dest_url.starts_with("https://") =>
+            {
+                in_image = true
             }
             // Sized as the official app sizes them against 16 px text (28, 25,
             // 22, 20, 18, 16), semi-bold (shoptalk #13).
@@ -658,6 +679,31 @@ mod tests {
             text_of("[docs](https://example.com/a?b=1&c=2)"),
             "<a href=\"https://example.com/a?b=1&amp;c=2\">docs</a>"
         );
+    }
+
+    #[test]
+    fn inline_image_alt_is_dropped_from_the_sentence() {
+        // shoptalk #13: the picture is drawn by the message row, so the alt
+        // text is not also spelled into it; the words around it remain, and
+        // a link in the same sentence is untouched.
+        assert_eq!(text_of("look ![chart](https://x/y.png) here"), "look  here");
+        assert_eq!(
+            text_of("see [docs](https://example.com) and ![c](https://x/y.png) here"),
+            "see <a href=\"https://example.com\">docs</a> and  here"
+        );
+    }
+
+    #[test]
+    fn a_picture_the_row_cannot_show_keeps_its_alt_text() {
+        // Not http(s): inline_image_urls does not draw it, so the words stay.
+        assert_eq!(text_of("see ![the chart](files/chart.png) here"), "see the chart here");
+    }
+
+    #[test]
+    fn an_image_only_message_leaves_no_text_block() {
+        // shoptalk #13: the picture is the whole message, so there is nothing
+        // to say in prose — no empty Block::Text above it.
+        assert!(parse("![chart](https://x/y.png)").is_empty());
     }
 
     #[test]
