@@ -123,7 +123,7 @@ pub fn parse_with(message: &str, known: &dyn Fn(&str) -> Option<String>) -> Vec<
                 Some((_, body)) => body.push_str(&t),
                 // Inside [text](url) the text is already a link, and a link
                 // cannot hold another; prose outside one is gathered above.
-                None => text.push_str(&inline_plain(&t, known)),
+                None => text.push_str(&inline_plain(&t, known, false)),
             },
             // Inline code is a span, not a block: it belongs in the sentence.
             Event::Code(t) => {
@@ -296,12 +296,12 @@ fn inline(text: &str, known: &dyn Fn(&str) -> Option<String>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = find_url(rest) {
-        out.push_str(&inline_plain(&rest[..start], known));
+        out.push_str(&inline_plain(&rest[..start], known, true));
         let url = url_at(&rest[start..]);
         out.push_str(&format!("<a href=\"{0}\">{0}</a>", escape(url)));
         rest = &rest[start + url.len()..];
     }
-    out.push_str(&inline_plain(rest, known));
+    out.push_str(&inline_plain(rest, known, true));
     out
 }
 
@@ -359,7 +359,11 @@ fn highlighted(handle: &str) -> bool {
         || OWN_HANDLE.with(|h| !h.borrow().is_empty() && h.borrow().eq_ignore_ascii_case(handle))
 }
 
-fn inline_plain(text: &str, known: &dyn Fn(&str) -> Option<String>) -> String {
+fn inline_plain(
+    text: &str,
+    known: &dyn Fn(&str) -> Option<String>,
+    linkify_mentions: bool,
+) -> String {
     let escaped = escape(text);
     let mut out = String::with_capacity(escaped.len());
     let mut rest = escaped.as_str();
@@ -399,6 +403,13 @@ fn inline_plain(text: &str, known: &dyn Fn(&str) -> Option<String>) -> String {
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '+' || c == '-')
             }),
+            b'@' if !word_start => None,
+            b'@' => Some(
+                after
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')))
+                    .unwrap_or(after.len()),
+            )
+            .filter(|end| (1..=64).contains(end)),
             _ => Some(
                 after
                     .find(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '-' | '_')))
@@ -436,7 +447,7 @@ fn inline_plain(text: &str, known: &dyn Fn(&str) -> Option<String>) -> String {
                 }
                 rest = &after[end + 1..];
             }
-            (b'@', Some(end)) if end > 0 && known(&after[..end]).is_some() => {
+            (b'@', Some(end)) if end > 0 && linkify_mentions => {
                 // Shown as the name, not the handle: "@Anna Petrova" is who
                 // was addressed, and "@apetrova" is an implementation detail
                 // of the account. Tinted rather than linked — making it
@@ -638,14 +649,34 @@ mod tests {
         let Block::Text(rendered) = &blocks[0] else {
             panic!("expected text");
         };
-        assert!(rendered.contains("@nobody"), "got {rendered:?}");
-        assert!(!rendered.contains("mm-mention:nobody"), "got {rendered:?}");
+        // Unknown but username-shaped: linked by handle and shown as @handle.
+        assert!(
+            rendered.contains("<a href=\"mm-mention:nobody\">@nobody</a>"),
+            "got {rendered:?}"
+        );
         // Shown by name, linked by handle: the label shows who was
         // addressed, the target says which account to open.
         assert!(
             rendered.contains("<a href=\"mm-mention:anna\">@Anna Petrova</a>"),
             "got {rendered:?}"
         );
+    }
+
+    #[test]
+    fn unknown_username_shaped_mention_becomes_a_link() {
+        let blocks = parse_with("hi @sam.k", &|_| None);
+        let Block::Text(rendered) = &blocks[0] else {
+            panic!("expected text");
+        };
+        assert!(
+            rendered.contains("<a href=\"mm-mention:sam.k\">@sam.k</a>"),
+            "got {rendered:?}"
+        );
+    }
+
+    #[test]
+    fn email_address_is_not_a_mention() {
+        assert_eq!(text_of("email@host.com"), "email@host.com");
     }
 
     #[test]
