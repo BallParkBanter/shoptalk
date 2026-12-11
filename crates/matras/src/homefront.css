@@ -593,3 +593,10 @@ listview.cl-under-tabs { padding-bottom: 92px; }
 .message-row .post-message .message-body,
 .message-row .post-message label.message-body,
 .message-row .attachment-card .message-body { font-weight: 450; }
+
+/* shoptalk #27 (2026-12-11), measured against Bo's Mattermost iPhone screenshot at the same scale:
+   names were 15% dimmer (brightness 164 vs 192) and rows 20% taller (5.0% vs 4.2% of the screen),
+   section headers heavier and more spaced out than the app's. */
+.cl-row { padding-top: 6px; padding-bottom: 6px; color: rgba(227, 228, 232, 0.86); }
+.cl-row .cl-icon { color: rgba(227, 228, 232, 0.76); }
+.cl-row.cl-header, .cl-row.cl-group { padding-top: 14px; padding-bottom: 2px; font-weight: 600; letter-spacing: 0.02em; color: rgba(227, 228, 232, 0.76); }
