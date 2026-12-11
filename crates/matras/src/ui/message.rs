@@ -523,9 +523,12 @@ pub fn build(
     // EditedIndicator does.
     let mut edited_inline = false;
     if post.is_edited() {
-        if let Some(crate::markdown::Block::Text(markup)) = blocks.last_mut() {
-            markup.push_str(EDITED_MARKUP);
-            edited_inline = true;
+        match blocks.last_mut() {
+            Some(crate::markdown::Block::Text(markup) | crate::markdown::Block::Quote(markup)) => {
+                markup.push_str(EDITED_MARKUP);
+                edited_inline = true;
+            }
+            _ => {}
         }
     }
     for block in blocks {
@@ -2181,6 +2184,18 @@ fn render_block(
             touch_links(&label, &markup, actions);
             label.upcast()
         }
+        crate::markdown::Block::Quote(markup) => {
+            let quote = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .build();
+            quote.add_css_class("message-quote");
+            quote.append(&render_block(
+                crate::markdown::Block::Text(markup),
+                avatars,
+                actions,
+            ));
+            quote.upcast()
+        }
         crate::markdown::Block::Table { header, rows } => table(&header, &rows, actions),
         crate::markdown::Block::Code { text, language } => code_block(&text, &language),
     }
@@ -3372,7 +3387,7 @@ fn render_system_text(text: &str, state: &SharedState, actions: &MessageActions)
         .margin_start(52)
         .build();
     match crate::markdown::parse_with(text, &known).first() {
-        Some(crate::markdown::Block::Text(markup)) => {
+        Some(crate::markdown::Block::Text(markup) | crate::markdown::Block::Quote(markup)) => {
             label.set_markup(&markup.replace("\">@", "\">"))
         }
         _ => label.set_text(text),

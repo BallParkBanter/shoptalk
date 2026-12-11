@@ -252,6 +252,7 @@ fn plain_text(message: &str) -> String {
         .into_iter()
         .map(|block| match block {
             crate::markdown::Block::Text(markup) => bare_text(&markup),
+            crate::markdown::Block::Quote(markup) => bare_text(&markup),
             crate::markdown::Block::Code { text, .. } => text,
             // A banner has no grid: a row a line, cells apart.
             crate::markdown::Block::Table { header, rows } => std::iter::once(header)

@@ -1,9 +1,9 @@
 //! Mattermost messages are Markdown. This turns them into Pango markup.
 //!
 //! Not a renderer — a translator into what a `GtkLabel` can already draw.
-//! Pango has no block layout, so anything structural (a code block, a table)
-//! is left to the caller as a separate [`Block`], and only the inline span
-//! markup is produced here.
+//! Pango has no block layout, so anything structural (a code block, a table,
+//! a quoted paragraph) is left to the caller as a separate [`Block`], and only
+//! the inline span markup is produced here.
 //!
 //! Everything that reaches Pango is escaped first. A message is arbitrary text
 //! from another person, and `<span>` in someone's message must render as those
@@ -31,6 +31,8 @@ pub const INLINE_CODE_OPEN: &str = "<tt><span background=\"#DDDFE41F\">";
 pub enum Block {
     /// Pango markup for a run of prose.
     Text(String),
+    /// Pango markup for a quoted paragraph, rendered in its own block.
+    Quote(String),
     /// A fenced or indented code block, and its language when it named one.
     Code { language: String, text: String },
     /// A table: each cell is Pango markup, the header row apart.
@@ -75,6 +77,14 @@ pub fn parse_with(message: &str, known: &dyn Fn(&str) -> Option<String>) -> Vec<
         let trimmed = text.trim_matches('\n');
         if !trimmed.is_empty() {
             blocks.push(Block::Text(trimmed.to_string()));
+        }
+        text.clear();
+    };
+
+    let flush_quote = |text: &mut String, blocks: &mut Vec<Block>| {
+        let trimmed = text.trim_matches('\n');
+        if !trimmed.is_empty() {
+            blocks.push(Block::Quote(trimmed.to_string()));
         }
         text.clear();
     };
@@ -195,15 +205,22 @@ pub fn parse_with(message: &str, known: &dyn Fn(&str) -> Option<String>) -> Vec<
                 quote_depth = quote_depth.saturating_sub(1);
             }
             Event::Start(Tag::Paragraph) => {
-                if quote_depth > 0 {
+                if quote_depth > 0 && list_depth == 0 {
+                    // A quoted paragraph is a block of its own, not italic.
+                    flush(&mut text, &mut blocks);
+                } else if quote_depth > 0 {
                     text.push_str("<i>");
                 }
             }
             Event::End(TagEnd::Paragraph) => {
-                if quote_depth > 0 {
-                    text.push_str("</i>");
+                if quote_depth > 0 && list_depth == 0 {
+                    flush_quote(&mut text, &mut blocks);
+                } else {
+                    if quote_depth > 0 {
+                        text.push_str("</i>");
+                    }
+                    text.push('\n');
                 }
-                text.push('\n');
             }
             // A table is a block of its own, drawn as a grid.
             Event::Start(Tag::Table(_)) => {
@@ -663,6 +680,15 @@ mod tests {
             ]]
         );
         assert!(matches!(&blocks[2], Block::Text(t) if t == "after"));
+    }
+
+    #[test]
+    fn block_quotes_are_their_own_blocks() {
+        assert_eq!(parse("> hello"), vec![Block::Quote("hello".into())]);
+        assert_eq!(
+            parse("> hello\n\nafter"),
+            vec![Block::Quote("hello".into()), Block::Text("after".into()),]
+        );
     }
 
     #[test]

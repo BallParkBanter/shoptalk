@@ -246,6 +246,14 @@ textview.message-input text {
   padding-right: 6px;
 }
 
+/* Quoted paragraphs (shoptalk #13): indented, with a thin bar in the
+   theme's secondary text color; the text itself is not italic. */
+.message-quote {
+  margin-left: 12px;
+  padding-left: 10px;
+  border-left: 3px solid alpha(@window_fg_color, 0.55);
+}
+
 /* Links inside message text. GTK's own theme underlines every `link` node,
    which turns a message full of URLs and @-mentions into a fence of lines;
    colour alone is enough to read them as links. The hand cursor comes from
