@@ -14,6 +14,7 @@ mod adaptive_menu;
 mod android_context;
 #[cfg(target_os = "android")]
 mod android_permissions;
+mod animated;
 mod autocomplete;
 mod bench;
 mod browser;
