@@ -3747,7 +3747,7 @@ fn expiry_phrase(expires_at: &str) -> Option<String> {
         return None;
     }
 
-    let time = when.format("%H:%M").ok()?.to_string();
+    let time = super::clock::time_text(&when);
     let days = when.day_of_year() - now.day_of_year();
     // Across a year boundary the day numbers reset, so fall through to the
     // date rather than reporting a negative difference.
@@ -3892,10 +3892,10 @@ fn rule() -> gtk::Separator {
 }
 
 pub fn format_time(millis: Millis) -> String {
-    glib::DateTime::from_unix_local(millis / 1000)
-        .and_then(|dt| dt.format("%H:%M"))
-        .map(|s| s.to_string())
-        .unwrap_or_default()
+    let Ok(dt) = glib::DateTime::from_unix_local(millis / 1000) else {
+        return String::new();
+    };
+    super::clock::time_text(&dt)
 }
 
 pub fn format_day(millis: Millis) -> String {

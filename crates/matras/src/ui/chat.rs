@@ -78,10 +78,7 @@ fn last_seen_phrase(
     ) else {
         return String::new();
     };
-    let time = then
-        .format("%H:%M")
-        .map(|s| s.to_string())
-        .unwrap_or_default();
+    let time = super::clock::time_text(&then);
     let day = |d: &glib::DateTime| (d.year(), d.day_of_year());
     let yesterday = today.add_days(-1).ok();
     if day(&then) == day(&today) {

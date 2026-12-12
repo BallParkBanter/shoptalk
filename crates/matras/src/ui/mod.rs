@@ -22,6 +22,7 @@ mod call_dock;
 
 mod channel_list;
 mod chat;
+mod clock;
 mod composer;
 mod dialogs;
 mod framelog;

@@ -238,11 +238,10 @@ fn chat_markup(text: &str, me: &str) -> String {
 }
 
 fn local_time(iso: &str) -> String {
-    glib::DateTime::from_iso8601(iso, None)
-        .and_then(|t| t.to_local())
-        .and_then(|t| t.format("%H:%M"))
-        .map(|s| s.to_string())
-        .unwrap_or_default()
+    let Ok(t) = glib::DateTime::from_iso8601(iso, None).and_then(|t| t.to_local()) else {
+        return String::new();
+    };
+    super::clock::time_text(&t)
 }
 
 fn unix_of(iso: &str) -> Option<i64> {
