@@ -27,6 +27,9 @@ struct Inner {
     /// The head of a video file — not a decoded image, so it sits beside
     /// `textures` rather than in it. See [`Avatars::video_head`].
     heads: HashMap<String, Rc<Vec<u8>>>,
+    /// The original bytes of an animated image (a GIF), fetched for playback
+    /// rather than shown as a still. See [`Avatars::gif_original`].
+    origins: HashMap<String, Rc<Vec<u8>>>,
     /// How long each clip with a kept still runs, in microseconds.
     durations: HashMap<String, i64>,
     /// In flight, so redrawing a hundred messages does not start a hundred
@@ -62,6 +65,12 @@ impl Inner {
             };
             self.heads.remove(&oldest);
         }
+        while self.origins.len() > MAX_ORIGINS {
+            let Some(oldest) = self.origins.keys().next().cloned() else {
+                break;
+            };
+            self.origins.remove(&oldest);
+        }
         while self.held > MAX_TEXTURE_BYTES {
             let Some(oldest) = self.order.first().cloned() else {
                 break;
@@ -93,6 +102,9 @@ const LINK_IMAGE_PREFIX: &str = "link-image:";
 const EMOJI_PREFIX: &str = "emoji:";
 /// Marks a cache key as a video's head bytes (see [`Avatars::video_head`]).
 const VIDEO_HEAD_PREFIX: &str = "video-head:";
+/// Marks a cache key as an animated image's original bytes, fetched for
+/// playback rather than shown as a still (see [`Avatars::gif_original`]).
+const GIF_ORIG_PREFIX: &str = "gif-original:";
 /// Marks a cache key as a still taken from a video, which is made here rather
 /// than fetched.
 const POSTER_PREFIX: &str = "poster:";
@@ -129,6 +141,11 @@ const MAX_TEXTURE_BYTES: usize = 96 * 1024 * 1024;
 /// Video heads are a megabyte and a half each and are only read once, to make
 /// a poster out of. A handful is plenty.
 const MAX_HEADS: usize = 4;
+
+/// Animated-image originals are up to 8 MB each and are read on every redraw
+/// of their row. A handful is plenty; a channel full of them rebuilds cheaply
+/// from the server.
+const MAX_ORIGINS: usize = 4;
 
 /// The widest a picture is ever drawn: `message::scaled_size`'s cap, doubled
 /// for a HiDPI screen. Decoding a 4000px photo to keep 500 of them is how a
@@ -319,6 +336,24 @@ impl Avatars {
         None
     }
 
+    /// The original bytes of an animated image (a GIF), fetched for playback
+    /// rather than shown as a still. The still comes from the thumbnail or
+    /// preview as for any image; this is the whole file, which the caller
+    /// hands to [`crate::ui::animated::animate`] to move.
+    ///
+    /// `None` while the fetch is in flight or has failed. A redraw triggered
+    /// by [`connect_loaded`](Avatars::connect_loaded) is what picks it up
+    /// once it lands: the same "ask once, redraw when it lands" contract as
+    /// a face, and asking again here starts the fetch the first time.
+    pub fn gif_original(&self, file_id: &str) -> Option<Rc<Vec<u8>>> {
+        let key = format!("{GIF_ORIG_PREFIX}{file_id}");
+        if let Some(bytes) = self.inner.borrow().origins.get(&key) {
+            return Some(bytes.clone());
+        }
+        self.request(&key);
+        None
+    }
+
     fn cached(&self, key: &str) -> Option<gdk::Texture> {
         if let Some(texture) = self.inner.borrow().textures.get(key) {
             return Some(texture.clone());
@@ -446,6 +481,11 @@ impl Avatars {
                             }
                             return Ok(head);
                         }
+                        if let Some(file_id) = fetch_id.strip_prefix(GIF_ORIG_PREFIX) {
+                            // The whole file, not a preview: the still came from
+                            // the thumbnail or preview, and this is what plays.
+                            return client.download_file(file_id).await;
+                        }
                         if let Some(name) = fetch_id.strip_prefix(EMOJI_PREFIX) {
                             let emoji = client.emoji_by_name(name).await?;
                             return client.emoji_image_bytes(&emoji.id).await;
@@ -456,7 +496,12 @@ impl Avatars {
                 // Decoded here, on a worker thread, so a page of faces and
                 // pictures arriving together never stalls a frame (shoptalk #16).
                 match result {
-                    Ok(bytes) if decode_id.starts_with(VIDEO_HEAD_PREFIX) => Fetched::Raw(bytes),
+                    Ok(bytes)
+                        if decode_id.starts_with(VIDEO_HEAD_PREFIX)
+                            || decode_id.starts_with(GIF_ORIG_PREFIX) =>
+                    {
+                        Fetched::Raw(bytes)
+                    }
                     Ok(bytes) => Fetched::Decoded(
                         tokio::task::spawn_blocking(move || decode(&decode_id, bytes))
                             .await
@@ -482,7 +527,11 @@ impl Avatars {
                         // caller inspects and plays these, this cache just
                         // spares it a second fetch on the next redraw.
                         Fetched::Raw(bytes) => {
-                            inner.heads.insert(done_id.clone(), Rc::new(bytes));
+                            if done_id.starts_with(GIF_ORIG_PREFIX) {
+                                inner.origins.insert(done_id.clone(), Rc::new(bytes));
+                            } else {
+                                inner.heads.insert(done_id.clone(), Rc::new(bytes));
+                            }
                             inner.trim();
                             loaded = true;
                         }

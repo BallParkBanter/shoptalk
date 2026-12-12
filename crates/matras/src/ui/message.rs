@@ -1871,6 +1871,17 @@ fn attachment(
             }
         }
 
+        // A GIF is an image that moves. The still above is shown exactly as for
+        // any other image; asking for the original here also starts the fetch,
+        // and `connect_loaded` redraws the row once it lands, so on that pass
+        // `gif_original` returns the bytes and the picture is set in motion.
+        // Only GIFs up to 8 MB are fetched whole; bigger ones stay still (no 40 MB download).
+        if file.mime_type == "image/gif" && file.size > 0 && file.size <= 8 * 1024 * 1024 {
+            if let Some(bytes) = avatars.gif_original(&file.id) {
+                super::animated::animate_keyed(&picture, &file.id, bytes.as_slice());
+            }
+        }
+
         let sized = adw::Clamp::builder()
             .maximum_size(width)
             .tightening_threshold(width)

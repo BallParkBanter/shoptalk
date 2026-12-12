@@ -40,8 +40,14 @@ struct AnimationState {
 ///
 /// The frame timer holds only a weak reference to `picture` and is cancelled
 /// on unmap or destroy.
-#[allow(dead_code)] // Part 1: helper module; wiring comes separately.
 pub fn animate(picture: &gtk::Picture, bytes: &[u8]) {
+    animate_keyed(picture, "", bytes)
+}
+
+/// The same, keeping the decoded animation for `key` (the file id): a chat row is rebuilt when
+/// it scrolls back into view, and decoding a GIF again each time would cost CPU and battery.
+/// The last few are kept; an empty key never caches.
+pub fn animate_keyed(picture: &gtk::Picture, key: &str, bytes: &[u8]) {
     replace_previous(picture);
 
     // Oversized payloads show only the first frame, decoded on its own
@@ -53,14 +59,7 @@ pub fn animate(picture: &gtk::Picture, bytes: &[u8]) {
         return;
     }
 
-    let Some(loader) = load_loader(bytes) else {
-        return;
-    };
-    let Some(animation) = loader.animation() else {
-        // Static formats show their single frame.
-        if let Some(frame) = loader.pixbuf() {
-            picture.set_paintable(Some(&gdk::Texture::for_pixbuf(&frame)));
-        }
+    let Some(animation) = decode(key, bytes) else {
         return;
     };
 
@@ -146,6 +145,34 @@ fn first_frame_of(bytes: &[u8]) -> Option<Pixbuf> {
     let data = glib::Bytes::from(bytes);
     let stream = gtk::gio::MemoryInputStream::from_bytes(&data);
     Pixbuf::from_stream(&stream, None::<&gtk::gio::Cancellable>).ok()
+}
+
+thread_local! {
+    static DECODED: RefCell<Vec<(String, PixbufAnimation)>> = const { RefCell::new(Vec::new()) };
+}
+const KEEP_DECODED: usize = 4;
+
+/// The animation for these bytes, from the small cache when `key` was decoded before.
+/// Static formats come back as a one-frame animation (is_static_image), shown still.
+fn decode(key: &str, bytes: &[u8]) -> Option<PixbufAnimation> {
+    if !key.is_empty() {
+        let hit = DECODED.with(|d| d.borrow().iter().find(|(k, _)| k == key).map(|(_, a)| a.clone()));
+        if hit.is_some() {
+            return hit;
+        }
+    }
+    let animation = load_loader(bytes)?.animation()?;
+    if !key.is_empty() {
+        DECODED.with(|d| {
+            let mut d = d.borrow_mut();
+            d.retain(|(k, _)| k != key);
+            d.push((key.to_string(), animation.clone()));
+            while d.len() > KEEP_DECODED {
+                d.remove(0);
+            }
+        });
+    }
+    Some(animation)
 }
 
 fn load_loader(bytes: &[u8]) -> Option<PixbufLoader> {

@@ -249,6 +249,7 @@ impl FeedItem {
                     .strip_prefix("file:")
                     .or_else(|| key.strip_prefix("preview:"))
                     .or_else(|| key.strip_prefix("video-head:"))
+                    .or_else(|| key.strip_prefix("gif-original:"))
                 {
                     return post.file_ids.iter().any(|id| id == file_id)
                         || post.files().iter().any(|file| file.id == file_id);
