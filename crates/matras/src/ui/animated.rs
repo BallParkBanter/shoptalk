@@ -35,18 +35,15 @@ struct AnimationState {
 /// 1024 px in either dimension, or `gtk-enable-animations` is false; static
 /// formats (PNG, JPEG) show their single frame.
 ///
-/// Calling `animate` again on the same picture stops the previous animation
+/// The decoded animation is kept for `key` (the file id): a chat row is rebuilt when it
+/// scrolls back into view, and decoding a GIF again each time would cost CPU and battery.
+/// The last few are kept; an empty key never caches.
+///
+/// Calling it again on the same picture stops the previous animation
 /// and runs the new bytes.
 ///
 /// The frame timer holds only a weak reference to `picture` and is cancelled
 /// on unmap or destroy.
-pub fn animate(picture: &gtk::Picture, bytes: &[u8]) {
-    animate_keyed(picture, "", bytes)
-}
-
-/// The same, keeping the decoded animation for `key` (the file id): a chat row is rebuilt when
-/// it scrolls back into view, and decoding a GIF again each time would cost CPU and battery.
-/// The last few are kept; an empty key never caches.
 pub fn animate_keyed(picture: &gtk::Picture, key: &str, bytes: &[u8]) {
     replace_previous(picture);
 
