@@ -3069,8 +3069,10 @@ fn add_jump_to_latest(
     // against the composer's top) moved out from under the finger, and the tap
     // never became a click.
     jump.set_focus_on_click(false);
+    let glide: Rc<RefCell<Option<adw::TimedAnimation>>> = Rc::new(RefCell::new(None));
     jump.connect_clicked({
         let feed_stack = feed_stack.clone();
+        let glide = glide.clone();
         move |_| {
             let Some(scroller) = feed_stack
                 .visible_child()
@@ -3093,7 +3095,19 @@ fn add_jump_to_latest(
             // an old post, or a gap after being away) fetches it; the list
             // is then followed to its end as it fills.
             load_newer();
-            hold_at_newest(&list, JUMP_HOLD_FRAMES);
+            // A second tap while gliding skips the running animation first.
+            let running = glide.borrow().as_ref().and_then(|a| {
+                if a.state() == adw::AnimationState::Playing {
+                    Some(a.clone())
+                } else {
+                    None
+                }
+            });
+            if let Some(anim) = running {
+                anim.skip();
+                return;
+            }
+            glide_to_bottom(&scroller, &list, &glide);
         }
     });
     bottom.connect_css_classes_notify({
@@ -3128,6 +3142,60 @@ fn add_jump_to_latest(
         }
     });
     overlay.add_overlay(&jump);
+}
+
+/// Glides the feed down to the newest message like Huddle's jump arrow
+/// (shoptalk #33). When the glide ends, `hold_at_newest` keeps the list on the
+/// newest row while late-measured rows settle.
+fn glide_to_bottom(
+    scroller: &gtk::ScrolledWindow,
+    list: &gtk::ListView,
+    glide: &Rc<RefCell<Option<adw::TimedAnimation>>>,
+) {
+    let adj = scroller.vadjustment();
+    let end = (adj.upper() - adj.page_size()).max(0.0);
+    let distance = end - adj.value();
+    if distance <= 0.0 {
+        hold_at_newest(list, JUMP_HOLD_FRAMES);
+        return;
+    }
+
+    // Reduced motion: go straight to the end (no nura-ui in Shoptalk).
+    let animations_on = scroller.settings().is_gtk_enable_animations();
+    if !animations_on {
+        adj.set_value(end);
+        hold_at_newest(list, JUMP_HOLD_FRAMES);
+        return;
+    }
+
+    // More than two pages away: jump close first so the glide is not a long blur.
+    if distance > adj.page_size() * 2.0 {
+        let start_near = (end - adj.page_size() * 1.5).max(0.0);
+        if start_near > adj.value() {
+            adj.set_value(start_near);
+        }
+    }
+
+    let start = adj.value();
+    let target = adw::CallbackAnimationTarget::new({
+        let adj = adj.clone();
+        move |t| {
+            let end = (adj.upper() - adj.page_size()).max(0.0);
+            adj.set_value(start + (end - start) * t);
+        }
+    });
+    let anim = adw::TimedAnimation::new(scroller, 0.0, 1.0, 380, target);
+    anim.set_easing(adw::Easing::EaseOutCubic);
+    anim.connect_done({
+        let list = list.clone();
+        let glide = glide.clone();
+        move |_| {
+            glide.borrow_mut().take();
+            hold_at_newest(&list, JUMP_HOLD_FRAMES);
+        }
+    });
+    *glide.borrow_mut() = Some(anim.clone());
+    anim.play();
 }
 
 /// The compact composer menu keeps attachment, scheduling, and priority
