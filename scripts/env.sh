@@ -49,6 +49,8 @@ package() {
   # No SVG icons in the export: flatpak build-export checks icons through glycin, which has no
   # SVG loader in the GNOME 49/50 SDKs (same note as upstream's manifest).
   mapfile -t FINISH < <(finish_args)
+  # Homefront patched GTK: touch scrolling without the start jump, moved once per frame (homefront#191).
+  if [ "$arch" = aarch64 ]; then "$R/../nura-design/tools/bundle-patched-gtk.sh" "$B" "$APP_BIN" "$GNOME"; fi
   flatpak build-finish "$B" --command="$APP_BIN" "${FINISH[@]}"
   ostree init --mode=archive-z2 --repo="$REPO"
   ostree config --repo="$REPO" set core.min-free-space-percent 0
@@ -59,7 +61,7 @@ package() {
     --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
   cp -f "$out" "$R/dist/$APP_SLUG-$arch.flatpak"
   echo "$NURA_VERSION $hash $date" > "$R/dist/$APP_SLUG-$arch.build-info"
-  local mark; mark=$(LC_ALL=C grep -ao 'nura-build:[^;]*;' "$B/files/bin/$APP_BIN" | head -1)
+  local mark; mark=$(f="$B/files/bin/$APP_BIN"; [ -e "$f-bin" ] && f="$f-bin"; LC_ALL=C grep -ao 'nura-build:[^;]*;' "$f" | head -1)
   echo "== $APP_NAME ($APP_ID) $NURA_VERSION ($hash, $date), based on Matras $(awk -F'"' '/^version =/{print $2; exit}' "$R/Cargo.toml")"
   echo "== marker: $mark"
   ls -l "$out"
