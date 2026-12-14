@@ -217,8 +217,7 @@ fn local_time(user: &User) -> Option<String> {
     // the server may not have filled in.
     let tz = glib::TimeZone::from_identifier(Some(zone)).unwrap_or_else(glib::TimeZone::utc);
     let now = glib::DateTime::now(&tz).ok()?;
-    let time = now.format("%H:%M").ok()?;
-    Some(time.to_string())
+    Some(super::clock::time_text(&now))
 }
 
 /// The avatar with Mattermost's presence badge pinned to its corner.
