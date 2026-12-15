@@ -4,9 +4,9 @@ radio, frosted glass" (shoptalk #7, mockups/2026-12-07-icons/icons/S4-job-site-r
 mockups/icon-7 branch), redrawn from its own parts so it can fill the 512 canvas:
 
 - the whole drawing (signal arcs at the top to the glow under the body) is scaled to the full height
-  with a 3% margin top and bottom, and centred; the original ran from y=9 to a glow cut off at y=511;
+  with a 3% margin top and bottom, and centered; the original ran from y=9 to a glow cut off at y=511;
 - the glow under the body is tighter (blur 26 -> 12) so it ends inside the canvas;
-- the body is 272 wide instead of 232 (same height, corner radius, parts and colours): it reads
+- the body is 272 wide instead of 232 (same height, corner radius, parts and colors): it reads
   better at 64 px and fills more of the square (Bo asked "is it as big as it can be?").
 The shipped icon is: make-icon.py data/icons/hicolor/scalable/apps/<APP_ID>.svg (the defaults).
 Coordinates below are the original's (a 512 canvas); one transform does the fitting."""
@@ -23,7 +23,7 @@ W = a.body_width
 x0, x1 = 256 - W / 2, 256 + W / 2          # body left / right
 top, bot, r = 120, 484, 56                 # body top / bottom / corner radius
 ant = x0 + 54                              # antenna x (original 194 = 140 + 54)
-arc = ant + 50                             # arcs' centre x (original 244)
+arc = ant + 50                             # arcs' center x (original 244)
 body = (f"M{x0+r} {top} H{x1-r} A{r} {r} 0 0 1 {x1} {top+r} V{bot-r} A{r} {r} 0 0 1 {x1-r} {bot} "
         f"H{x0+r} A{r} {r} 0 0 1 {x0} {bot-r} V{top+r} A{r} {r} 0 0 1 {x0+r} {top} Z")
 
@@ -48,7 +48,7 @@ def draw(tx, ty, s, size=512):
 
 # Where the drawing actually paints (alpha above 8 of 255, which is where the glow stops being
 # visible), measured on a large canvas so nothing is cut, then placed: full height less the
-# margin, centred both ways.
+# margin, centered both ways.
 import subprocess, tempfile
 from PIL import Image
 
