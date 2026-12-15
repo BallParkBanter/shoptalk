@@ -741,7 +741,7 @@ pub fn build(
                     if over_button.get() || menu_opened.get() || !allow_thread {
                         return;
                     }
-                    // A touch is cancelled when the list takes it to scroll:
+                    // A touch is canceled when the list takes it to scroll:
                     // that is a swipe, never a tap (shoptalk #16). Only a
                     // pointer (which has no sequence) can be a click here.
                     if sequence.is_some() {
@@ -2219,7 +2219,7 @@ fn render_block(
 const CODE_FOLD_LINES: usize = 4;
 
 /// A code block as the Mattermost app draws it (shoptalk #19): the theme's
-/// code colours (Indigo: Solarized Dark), lines numbered when there is more
+/// code colors (Indigo: Solarized Dark), lines numbered when there is more
 /// than one, the first four lines and "+N more lines", the language in the top
 /// corner. Lines do not wrap. A tap opens the whole block full screen, a press
 /// and hold offers "Copy Code".

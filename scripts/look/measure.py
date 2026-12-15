@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """measure.py list|chat <screenshot.png> [scale]: measure the Homefront look on a Nura VM copy
 screenshot (450x1000 at scale 1.25 = a 360 px phone) against the approved sheet's numbers
-(docs/mockup-specs/*.md). Finds each part by its colour inside a search box, prints the measured
+(docs/mockup-specs/*.md). Finds each part by its color inside a search box, prints the measured
 size in logical px next to the sheet's, PASS within 1.5 px. Exit 1 if anything fails."""
 import sys
 from PIL import Image
@@ -50,7 +50,7 @@ results = []
 
 
 def colour(name, region, want, tol=14):
-    """The colour inside `region` closest to `want` (median of its pixels), within `tol`."""
+    """The color inside `region` closest to `want` (median of its pixels), within `tol`."""
     b = bbox(region, want, tol)
     if b is None:
         check_c(name, None, want)
@@ -106,10 +106,10 @@ if kind == "list":
     check("menu button width", size(mb, "w"), 46)
     check("menu button height", size(mb, "h"), 46)
     check("menu button right margin", None if mb is None else 360 - mb[2], 14)
-    colour("+ button colour", (280, 30, 360, 90), ACCENT)
-    colour("selected chip colour", (0, 85, 110, 135), ACCENT)
-    colour("Development tile colour (Marigold)", (0, 140, 100, 210), MARIGOLD)
-    colour("count badge colour", (300, 160, 360, 210), BADGE)
+    colour("+ button color", (280, 30, 360, 90), ACCENT)
+    colour("selected chip color", (0, 85, 110, 135), ACCENT)
+    colour("Development tile color (Marigold)", (0, 140, 100, 210), MARIGOLD)
+    colour("count badge color", (300, 160, 360, 210), BADGE)
     colour("search bar glass", (0, 680, 300, 800), GLASS, 4)
 elif kind == "chat":
     tile = None
@@ -130,10 +130,10 @@ elif kind == "chat":
     check("field height", size(field, "h"), 42)
     bub = bbox((40, 120, 340, 260), BUBBLE, 4)
     check("first bubble left (12+32+8)", None if bub is None else bub[0], 52)
-    colour("send button colour", (290, 700, 360, 800), ACCENT)
-    colour("other people's bubble colour", (40, 120, 340, 260), BUBBLE, 4)
+    colour("send button color", (290, 700, 360, 800), ACCENT)
+    colour("other people's bubble color", (40, 120, 340, 260), BUBBLE, 4)
     colour("composer field glass", (60, 700, 300, 800), COMPOSER, 4)
-    colour("own bubble colour (Denim)", (150, 100, 360, 690), DENIM, 6)
+    colour("own bubble color (Denim)", (150, 100, 360, 690), DENIM, 6)
     mine = bbox((150, 100, 360, 690), DENIM, 6)
     if mine and size(mine, "w") > 40:
         check("own bubble right margin", 360 - mine[2], 12)

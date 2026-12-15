@@ -858,8 +858,8 @@ fn presence_dot(avatar_size: i32) -> gtk::Box {
     dot
 }
 
-/// A channel's square: a colour of its own (from its id, so it never
-/// changes) with "#", or a lock on grey for a private one.
+/// A channel's square: a color of its own (from its id, so it never
+/// changes) with "#", or a lock on gray for a private one.
 pub(super) fn channel_tile(channel: &Channel, size: i32) -> gtk::Box {
     let tile = gtk::Box::builder()
         .width_request(size)
@@ -891,13 +891,13 @@ pub(super) fn channel_tile(channel: &Channel, size: i32) -> gtk::Box {
     glyph.set_halign(gtk::Align::Center);
     glyph.set_valign(gtk::Align::Center);
     tile.append(&glyph);
-    // The glyph expands to centre itself; that must not make the tile take
+    // The glyph expands to center itself; that must not make the tile take
     // a share of the row's spare width.
     tile.set_hexpand(false);
     tile
 }
 
-/// The tile colours of the approved sheet, in its order.
+/// The tile colors of the approved sheet, in its order.
 const TILE_COLOURS: [&str; 6] = ["tile-0", "tile-1", "tile-2", "tile-3", "tile-4", "tile-5"];
 
 fn tile_colour(channel_id: &str) -> usize {

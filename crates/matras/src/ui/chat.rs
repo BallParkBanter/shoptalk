@@ -337,7 +337,7 @@ struct FeedView {
     messages: gtk::gio::ListStore,
     list: gtk::ListView,
     scroller: gtk::ScrolledWindow,
-    /// Realised message widgets, weakly held so GtkListView remains free to
+    /// Realized message widgets, weakly held so GtkListView remains free to
     /// recycle them. Used to save a stable post id at 30% of the viewport.
     visible_posts: VisiblePosts,
     /// False while the reader is scrolled up in history, so live messages do
@@ -839,7 +839,7 @@ impl ChatView {
         inbox_button.set_visible(false);
         inbox_button.connect_clicked(move |_| on_inbox());
 
-        // Packed at the start, not as the (centred) title: the approved sheet
+        // Packed at the start, not as the (centered) title: the approved sheet
         // has the tile and name left-aligned right after the back button.
         let header = adw::HeaderBar::builder()
             .title_widget(&gtk::Box::new(gtk::Orientation::Horizontal, 0))
@@ -3362,7 +3362,7 @@ fn build_feed_items(
     let mut items = Vec::with_capacity(posts.len() + 4);
     // An empty conversation starts the same way as a full one (shoptalk
     // #24): "This is the beginning of ...". The status page it used to show
-    // was squeezed into a list row and drew as a grey blob.
+    // was squeezed into a list row and drew as a gray blob.
     if let Some(title) = at_oldest_title {
         items.push(FeedItem::Start(title.to_string()));
     }
