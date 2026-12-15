@@ -49,7 +49,7 @@ pub enum Step {
     Fire,
     /// The finger moved too far: give the touch to the list.
     Cancel,
-    /// Already fired or cancelled.
+    /// Already fired or canceled.
     Done,
 }
 
@@ -225,7 +225,7 @@ impl LongPress {
     }
 
     /// The press is over: `true` after the hold fired, `false` when it was a tap, a scroll or
-    /// cancelled (undo the "being held" look).
+    /// canceled (undo the "being held" look).
     pub fn on_release(mut self, f: impl Fn(bool) + 'static) -> Self {
         self.hooks.release = Some(Box::new(f));
         self
