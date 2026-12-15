@@ -624,7 +624,17 @@ fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
         let scroll_epoch = scroll_epoch.clone();
         let list = message_list.clone();
         let (trim, all_items, messages) = (trim.clone(), all_items.clone(), messages.clone());
+        let pinned = pinned_to_bottom.clone();
         move |adj| {
+            // shoptalk #36: the view got shorter (keyboard opened) or longer while the reader
+            // was at the newest message: stay there, so the last message sits right above the
+            // message box, like the iPhone. Not pinned (reading history) = leave it alone.
+            if *pinned.borrow() && adj.page_size() > 0.0 {
+                let bottom = (adj.upper() - adj.page_size()).max(0.0);
+                if (adj.value() - bottom).abs() > 0.5 {
+                    adj.set_value(bottom);
+                }
+            }
             // A trimmed list too short to scroll toward the rest gets it now.
             if trim.get().is_some() && adj.page_size() > 0.0 && adj.upper() < adj.page_size() * 2.0
             {
