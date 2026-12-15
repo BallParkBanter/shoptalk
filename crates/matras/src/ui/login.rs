@@ -17,8 +17,14 @@ pub struct LoginResult {
 /// Builds the sign-in page. `on_success` runs on the GTK thread once we hold a
 /// session.
 pub fn build(on_success: impl Fn(LoginResult) + Clone + 'static) -> gtk::Widget {
-    let server = adw::EntryRow::builder().title("Server URL").build();
-    server.set_text("https://");
+    // shoptalk#38: Shoptalk only talks to Mattermost; say so, and let people type just the
+    // address. A phone can preset it (flatpak override --env=SHOPTALK_SERVER=host).
+    let server = adw::EntryRow::builder().title("Mattermost server").build();
+    match std::env::var("SHOPTALK_SERVER") {
+        Ok(s) if !s.trim().is_empty() => server.set_text(s.trim()),
+        _ => server.set_text(""),
+    }
+    server.set_position(0);
     let login_id = adw::EntryRow::builder().title("Email or username").build();
     let password = adw::PasswordEntryRow::builder().title("Password").build();
     let mfa = adw::EntryRow::builder()
@@ -116,7 +122,7 @@ pub fn build(on_success: impl Fn(LoginResult) + Clone + 'static) -> gtk::Widget 
         let on_success = on_success.clone();
 
         move || {
-            let url = server.text().trim().to_string();
+            let url = server_url(&server.text());
             let user = login_id.text().trim().to_string();
             let pass = password.text().to_string();
             let code = mfa.text().trim().to_string();
@@ -184,9 +190,9 @@ pub fn build(on_success: impl Fn(LoginResult) + Clone + 'static) -> gtk::Widget 
         let sso_button = sso_button.clone();
         let on_success = on_success.clone();
         move |_| {
-            let url = server.text().trim().to_string();
-            if url.is_empty() || url == "https://" {
-                show_error(&error, "Fill in the server URL first.");
+            let url = server_url(&server.text());
+            if url.is_empty() {
+                show_error(&error, "Fill in the Mattermost server first.");
                 return;
             }
             let client = match Client::new(&url) {
@@ -271,5 +277,34 @@ pub fn describe(error: &Error) -> String {
             "Could not reach that server. Check the URL and your connection.".to_string()
         }
         other => other.to_string(),
+    }
+}
+
+/// shoptalk#38: "mattermost.example.com" -> "https://mattermost.example.com"; keeps http:// or
+/// https:// if typed, drops a trailing slash. Empty stays empty.
+pub fn server_url(raw: &str) -> String {
+    let t = raw.trim().trim_end_matches('/');
+    if t.is_empty() || t == "https:" || t == "https:/" || t == "http:" {
+        return String::new();
+    }
+    if t.starts_with("https://") || t.starts_with("http://") {
+        if t == "https://" || t == "http://" {
+            return String::new();
+        }
+        return t.to_string();
+    }
+    format!("https://{t}")
+}
+
+#[cfg(test)]
+mod server_url_tests {
+    use super::server_url;
+    #[test]
+    fn adds_https() {
+        assert_eq!(server_url("mattermost.apps.bray.house"), "https://mattermost.apps.bray.house");
+        assert_eq!(server_url(" https://chat.example.com/ "), "https://chat.example.com");
+        assert_eq!(server_url("http://10.0.0.5:8065"), "http://10.0.0.5:8065");
+        assert_eq!(server_url("https://"), "");
+        assert_eq!(server_url(""), "");
     }
 }
