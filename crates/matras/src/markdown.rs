@@ -45,7 +45,7 @@ pub const HASHTAG_SCHEME: &str = "mm-hashtag:";
 /// your own name and @here / @channel / @all.
 const MENTION_HIGHLIGHT: (&str, &str) = ("#133A91", "#A4F4F4");
 /// Inline code: the app's `codeSpan`, monospace on a faint tint of the text
-/// colour, no border and no padding.
+/// color, no border and no padding.
 pub const INLINE_CODE_OPEN: &str = "<tt><span background=\"#DDDFE41F\">";
 
 /// A message split into things a widget can be built from.
