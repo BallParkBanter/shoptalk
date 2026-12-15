@@ -42,7 +42,7 @@ struct AnimationState {
 /// Calling it again on the same picture stops the previous animation
 /// and runs the new bytes.
 ///
-/// The frame timer holds only a weak reference to `picture` and is cancelled
+/// The frame timer holds only a weak reference to `picture` and is canceled
 /// on unmap or destroy.
 pub fn animate_keyed(picture: &gtk::Picture, key: &str, bytes: &[u8]) {
     replace_previous(picture);
