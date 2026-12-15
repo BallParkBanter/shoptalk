@@ -125,6 +125,23 @@ pub struct ChatCallbacks {
 /// Post id paired with the widget drawing it, weakly held.
 type VisiblePosts = Rc<RefCell<Vec<(String, glib::WeakRef<gtk::Widget>)>>>;
 
+/// Record a row bound in the factory. Entries whose widget no longer exists
+/// are dropped, and a rebind for the same post updates its existing entry
+/// instead of appending a duplicate: the scroll-restore scan walks this list
+/// every frame, so it must stay bounded as the list is scrolled (job 41,
+/// finding 3).
+fn remember_visible<T: glib::object::IsA<glib::Object>>(
+    list: &mut Vec<(String, glib::WeakRef<T>)>,
+    id: String,
+    weak: glib::WeakRef<T>,
+) {
+    list.retain(|(_, entry_weak)| entry_weak.upgrade().is_some());
+    match list.iter_mut().find(|(post_id, _)| *post_id == id) {
+        Some(slot) => slot.1 = weak,
+        None => list.push((id, weak)),
+    }
+}
+
 pub struct ChatView {
     pub widget: adw::ToolbarView,
     title: gtk::Label,
@@ -427,9 +444,7 @@ fn build_feed_view(parts: &FeedParts, stack: &gtk::Stack) -> Rc<FeedView> {
             }
             child.set_hexpand(true);
             if let Some(post_id) = post_id {
-                visible_posts
-                    .borrow_mut()
-                    .push((post_id, child.downgrade()));
+                remember_visible(&mut visible_posts.borrow_mut(), post_id, child.downgrade());
             }
             list_item.set_child(Some(&child));
         }
@@ -3756,5 +3771,51 @@ mod tests {
                 ("Message Priority", None),
             ]
         );
+    }
+
+    #[test]
+    fn remember_visible_drops_dead_entries_and_replaces_duplicates() {
+        fn action(name: &str) -> gtk::gio::SimpleAction {
+            gtk::gio::SimpleAction::new(name, None)
+        }
+        let a = action("a");
+        let b = action("b");
+        let e = action("e");
+        let mut list: Vec<(String, glib::WeakRef<gtk::gio::SimpleAction>)> = vec![
+            ("1".to_string(), a.downgrade()),
+            ("2".to_string(), b.downgrade()),
+            ("3".to_string(), e.downgrade()),
+        ];
+
+        // Rebinding a post that is already present must replace its entry in
+        // place, not push a second one, and keep the other entries' positions.
+        let c = action("c");
+        remember_visible(&mut list, "2".to_string(), c.downgrade());
+        assert_eq!(list.len(), 3, "rebind must not append a duplicate");
+        assert_eq!(
+            list.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ["1", "2", "3"],
+            "the replaced slot keeps its position"
+        );
+        // The old widget is gone but the slot upgrades: it now holds the new one.
+        drop(b);
+        assert!(
+            list[1].1.upgrade().is_some(),
+            "the replaced slot must hold the new weak reference"
+        );
+
+        // Entries whose widget died are dropped; a fresh post appends at the
+        // end, existing order otherwise preserved.
+        drop(a);
+        let d = action("d");
+        remember_visible(&mut list, "1".to_string(), d.downgrade());
+        assert_eq!(list.len(), 3);
+        assert_eq!(
+            list.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ["2", "3", "1"]
+        );
+        assert!(list[0].1.upgrade().is_some());
+        assert!(list[1].1.upgrade().is_some());
+        assert!(list[2].1.upgrade().is_some());
     }
 }
