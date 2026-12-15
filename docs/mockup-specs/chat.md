@@ -9,12 +9,12 @@ Source: `~/homefront-gallery/mockups/2026-12-06-matras/sheet.html`, phone "A, Ho
 | Page background | `#000` |
 | Header | padding 6 10, gap 8, `rgba(20,24,22,.9)` |
 | Back | "‹" 26 px `#29D694`, padding 0 6 |
-| Channel tile | 32x32, radius 9, colour per channel, "#" 15 px |
+| Channel tile | 32x32, radius 9, color per channel, "#" 15 px |
 | Name | bold (15 px body bold), members line 12 px opacity .6 ("12 members") |
 | Call, ⋮ buttons | 36x36 circles, `rgba(237,248,244,.12)` |
 | Call bar | margin 8 12, padding 8 12, radius 14, `rgba(41,214,148,.16)`, 14 px, "Call in progress · N people"; Join pill `#29D694`/`#06140E` 700, padding 5 14, radius 14 |
 | Messages column | padding 0 12 |
-| Day label | centred, 12.5 px, opacity .55, margin 6 0, no rules |
+| Day label | centered, 12.5 px, opacity .55, margin 6 0, no rules |
 | Message | gap 8, margin 10 0 |
 | Avatar | 32x32 circle, 12 px initials |
 | Sender line | 13.5 px 600, time after it 13 px opacity .6; margin-bottom 3 |
