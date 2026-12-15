@@ -8,18 +8,18 @@ Source: `~/homefront-gallery/mockups/2026-12-06-matras/sheet.html`, phone "A, Ho
 | Item | Sheet value |
 |---|---|
 | Page background | `#000` (phone frame `.blk`) |
-| Text colour | `#EDF8F4` |
-| Top row | padding 8 14, gap 10, items centred |
+| Text color | `#EDF8F4` |
+| Top row | padding 8 14, gap 10, items centered |
 | Own avatar (left) | 36x36 circle, initials 13 px bold |
-| Title | centred, Figtree 700 17 px, team name + " ▾" |
+| Title | centered, Figtree 700 17 px, team name + " ▾" |
 | New button (right) | 40x40 circle, `#29D694`, glyph 22 px 700 in `#06140E` |
 | Chips row | padding 6 14 8, gap 8 |
 | Chip | padding 6 14, radius 16, `rgba(237,248,244,.12)`, 14 px 600 |
 | Chip, selected | `#29D694` background, `#06140E` text |
 | Chips, in order | All, Unread, Favorites, Threads |
-| Row | padding 9 14, gap 12, centred |
+| Row | padding 9 14, gap 12, centered |
 | Person avatar | 44x44 circle, initials 14 px 700 |
-| Channel tile | 44x44, radius 12, colour per channel, "#" 20 px (lock for private, `#555`) |
+| Channel tile | 44x44, radius 12, color per channel, "#" 20 px (lock for private, `#555`) |
 | Name | 16 px 600; unread 800 |
 | Time (right of name) | 13 px, opacity .6 |
 | Second line | last message 14 px, opacity .7, one line, ellipsized; "Name: text" in channels |
