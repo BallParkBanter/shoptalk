@@ -1288,7 +1288,7 @@ impl Ui {
             format!("{}: {what}", m.author.name)
         };
         let toast = adw::Toast::builder()
-            .title(glib::markup_escape_text(&title).as_str())
+            .custom_title(&super::toast_title(&title))
             .button_label("Open")
             .timeout(5)
             .build();
@@ -2001,7 +2001,10 @@ impl Ui {
             let new = ext.knocked.borrow_mut().insert(a.admission_id.clone());
             if new && !joining && !self.stage.is_open() {
                 let toast = adw::Toast::builder()
-                    .title(format!("{} asks to join the call", a.display_name))
+                    .custom_title(&super::toast_title(&format!(
+                        "{} asks to join the call",
+                        a.display_name
+                    )))
                     .button_label("Let In")
                     .timeout(15)
                     .build();
@@ -2686,7 +2689,7 @@ impl Ui {
                 // Only a request: unmuting stays the user's own decision.
                 let by = if by.is_empty() { "Host".into() } else { by };
                 let toast = adw::Toast::builder()
-                    .title(format!("{by} asks you to unmute"))
+                    .custom_title(&super::toast_title(&format!("{by} asks you to unmute")))
                     .button_label("Unmute")
                     .timeout(15)
                     .build();

@@ -2105,7 +2105,11 @@ pub(super) fn window_toast(window: &adw::ApplicationWindow, title: &str) {
         content = overlay.child();
     }
     if let Some(toasts) = content.and_downcast::<adw::ToastOverlay>() {
-        toasts.add_toast(adw::Toast::builder().title(title).use_markup(false).build());
+        toasts.add_toast(
+            adw::Toast::builder()
+                .custom_title(&super::toast_title(title))
+                .build(),
+        );
     }
 }
 

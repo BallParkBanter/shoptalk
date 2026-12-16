@@ -785,8 +785,19 @@ enum Action {
 /// markup by default, so an `&` or `<` in an error would blank the toast.
 fn plain_toast(message: &str) -> adw::Toast {
     adw::Toast::builder()
-        .title(message.trim_end_matches('.'))
+        .custom_title(&toast_title(message.trim_end_matches('.')))
+        .build()
+}
+
+/// A toast's text as plain words that wrap: libadwaita's own title is one
+/// line cut with "…" (homefront#223).
+pub(super) fn toast_title(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
         .use_markup(false)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .justify(gtk::Justification::Center)
         .build()
 }
 
@@ -2153,8 +2164,9 @@ impl Ui {
             self.chat
                 .set_connection_problem(Some("Offline — showing saved messages"));
             let toast = adw::Toast::builder()
-                .title(format!("Could not load your account: {reason}"))
-                .use_markup(false)
+                .custom_title(&toast_title(&format!(
+                    "Could not load your account: {reason}"
+                )))
                 .button_label("Retry")
                 .timeout(0)
                 .build();
@@ -3847,7 +3859,7 @@ impl Ui {
                 move |_| {
                     row.set_visible(false);
                     let toast = adw::Toast::builder()
-                        .title("Scheduled message deleted")
+                        .custom_title(&toast_title("Scheduled message deleted"))
                         .button_label("Undo")
                         .build();
                     let undone = Rc::new(std::cell::Cell::new(false));
