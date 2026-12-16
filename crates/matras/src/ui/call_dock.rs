@@ -73,12 +73,14 @@ impl CallDock {
 
         let title = gtk::Label::builder()
             .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .build();
         title.add_css_class("heading");
         let subtitle = gtk::Label::builder()
             .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .build();
         subtitle.add_css_class("caption");
         subtitle.add_css_class("dim-label");
@@ -213,13 +215,12 @@ impl CallDock {
         leave.set_hexpand(true);
         controls.append(&leave);
 
-        // One line, replaced as it goes: a subtitle, not a transcript. It
+        // Shown whole, replaced as it goes: a subtitle, not a transcript. It
         // takes no space when the server is not captioning.
         let caption = gtk::Label::builder()
             .xalign(0.0)
             .wrap(true)
-            .lines(2)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .visible(false)
             .build();
         caption.add_css_class("caption");
@@ -470,7 +471,8 @@ impl CallDock {
                 .label(&peer.name)
                 .xalign(0.0)
                 .hexpand(true)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .build();
 
             let row = gtk::Box::builder()

@@ -127,12 +127,14 @@ impl ChannelSidebar {
         // --- header: servers, the team name with the server under it, +.
         let title = gtk::Label::builder()
             .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .build();
         title.add_css_class("cl-team");
         let server = gtk::Label::builder()
             .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .build();
         server.add_css_class("cl-server");
         let names = gtk::Box::builder()
@@ -1156,7 +1158,8 @@ impl Switcher {
                 .label(&team.display_name)
                 .xalign(0.0)
                 .hexpand(true)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .build();
             let row_box = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)

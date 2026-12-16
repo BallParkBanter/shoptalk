@@ -175,7 +175,8 @@ impl Autocomplete {
             let name = gtk::Label::builder()
                 .label(&item.primary)
                 .xalign(0.0)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .build();
             content.append(&name);
 
@@ -184,7 +185,8 @@ impl Autocomplete {
                     .label(&item.secondary)
                     .xalign(1.0)
                     .hexpand(true)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
                     .build();
                 hint.add_css_class("dim-label");
                 content.append(&hint);

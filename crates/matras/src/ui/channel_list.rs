@@ -274,8 +274,8 @@ fn build_parts() -> Parts {
     let name = gtk::Label::builder()
         .xalign(0.0)
         .hexpand(true)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .single_line_mode(true)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .build();
     name.add_css_class("cl-name");
 

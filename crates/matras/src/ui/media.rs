@@ -457,7 +457,8 @@ impl Player {
                 .label(format!("{}  ·  {size}", file.name))
                 .xalign(0.0)
                 .hexpand(true)
-                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .build();
             let row = gtk::Box::builder().spacing(6).build();
             row.add_css_class("dim-label");

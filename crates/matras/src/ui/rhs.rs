@@ -115,11 +115,13 @@ impl RightPanel {
     ) -> Rc<Self> {
         let on_files: Rc<dyn Fn(Vec<std::path::PathBuf>)> = Rc::new(on_files);
         let title = gtk::Label::builder()
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .build();
         title.add_css_class("heading");
         let subtitle = gtk::Label::builder()
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .visible(false)
             .build();
         subtitle.add_css_class("channel-header-subtitle");
@@ -1106,7 +1108,8 @@ fn inbox_row(
         .label(channel)
         .xalign(0.0)
         .hexpand(true)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .build();
     where_.add_css_class("dim-label");
     where_.add_css_class("caption");

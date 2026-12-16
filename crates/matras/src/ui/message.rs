@@ -425,11 +425,12 @@ pub fn build(
         .hexpand(true)
         .build();
     if !options.grouped {
-        // A long name is cut with "…", as the app cuts it, so the time and
-        // the BOT tag stay on the line.
+        // A long name wraps (never cut with "…", homefront#223); the time
+        // and the BOT tag stay beside it.
         let name_label = gtk::Label::builder()
             .label(&author_name)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .xalign(0.0)
             .build();
         let name = gtk::Button::builder().child(&name_label).build();
@@ -2000,7 +2001,8 @@ fn attachment(
         .label(format!("{}  ·  {}", file.name, file.human_size()))
         .xalign(0.0)
         .hexpand(true)
-        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .build();
 
     let save = gtk::Button::builder()

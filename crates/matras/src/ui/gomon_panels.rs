@@ -274,12 +274,13 @@ fn label(text: &str) -> gtk::Label {
         .build()
 }
 
-/// A name: one line, ellipsized rather than wrapped mid-word.
+/// A name: wraps rather than being cut with "…" (homefront#223).
 fn one_line(text: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
         .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .build()
 }
 
@@ -528,7 +529,8 @@ impl Ui {
         let title = gtk::Label::builder()
             .hexpand(true)
             .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .build();
         title.add_css_class("heading");
         let close = gtk::Button::from_icon_name("window-close-symbolic");
@@ -576,7 +578,8 @@ impl Ui {
         let pending_label = gtk::Label::builder()
             .xalign(0.0)
             .hexpand(true)
-            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .build();
         let pending_remove = gtk::Button::from_icon_name("window-close-symbolic");
         pending_remove.add_css_class("flat");
@@ -1374,7 +1377,8 @@ impl Ui {
                     m.author.name.clone()
                 })
                 .xalign(0.0)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .build();
             name.add_css_class("heading");
             head.append(&name);
@@ -1409,7 +1413,8 @@ impl Ui {
                 &gtk::Label::builder()
                     .label(&file.name)
                     .xalign(0.0)
-                    .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                    .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
                     .build(),
             );
             text.append(&dim(&fmt_size(file.size)));
@@ -1764,7 +1769,8 @@ impl Ui {
                         c.display_name.clone()
                     })
                     .xalign(0.0)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
                     .build(),
             );
             let principal = c.principal_id.as_deref();
@@ -2502,7 +2508,8 @@ impl Ui {
                 })
                 .xalign(0.0)
                 .hexpand(true)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .build(),
         );
         let st = gtk::Label::new(Some(state));

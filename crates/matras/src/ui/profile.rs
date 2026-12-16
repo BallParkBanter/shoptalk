@@ -184,7 +184,9 @@ fn detail_row(label: &str, value: &str, selectable: bool) -> gtk::Box {
         .label(value)
         .xalign(1.0)
         .hexpand(true)
-        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .justify(gtk::Justification::Right)
         .selectable(selectable)
         .build();
     val.add_css_class("caption");

@@ -722,7 +722,8 @@ impl CallStage {
                     .label(&t.name)
                     .halign(gtk::Align::Start)
                     .valign(gtk::Align::End)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
                     .build();
                 name.add_css_class("caption");
                 name.add_css_class("video-pip-name");

@@ -288,7 +288,8 @@ pub fn labelled(picture: &gtk::Picture, title: &str) -> gtk::Widget {
         .xalign(0.0)
         .valign(gtk::Align::End)
         .halign(gtk::Align::Start)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .build();
     name.add_css_class("caption");
     name.add_css_class("video-pip-name");

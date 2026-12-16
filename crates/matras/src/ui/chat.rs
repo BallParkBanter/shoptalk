@@ -765,11 +765,13 @@ impl ChatView {
             on_header,
         } = callbacks;
         let title = gtk::Label::builder()
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .build();
         title.add_css_class("heading");
         let subtitle = gtk::Label::builder()
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .visible(false)
             .build();
         subtitle.add_css_class("channel-header-subtitle");
@@ -1035,8 +1037,13 @@ impl ChatView {
             .build();
         edit_title.add_css_class("caption");
         edit_title.add_css_class("dim-label");
+        // A preview of the message being edited (its full text is in the
+        // field below): up to two lines (homefront#223).
         let edit_text = gtk::Label::builder()
             .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .lines(2)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
         let edit_lines = gtk::Box::builder()
@@ -1110,7 +1117,8 @@ impl ChatView {
         let typing = gtk::Label::builder()
             .xalign(0.0)
             .margin_start(14)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .visible(false)
             .build();
         typing.add_css_class("typing-line");
@@ -2674,7 +2682,8 @@ pub(super) fn build_composer_frame(entry: &gtk::TextView) -> (gtk::Frame, gtk::L
         .xalign(0.0)
         .halign(gtk::Align::Fill)
         .valign(gtk::Align::Start)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .margin_start(entry.left_margin())
         .margin_end(entry.right_margin())
         .margin_top(entry.top_margin())
@@ -2711,6 +2720,9 @@ pub(super) fn build_composer_frame(entry: &gtk::TextView) -> (gtk::Frame, gtk::L
     });
     let overlay = gtk::Overlay::builder().child(&scroller).build();
     overlay.add_overlay(&hint);
+    // A long "Write to <channel>" wraps instead of being cut (homefront#223):
+    // the field grows to the hint's height while the hint shows.
+    overlay.set_measure_overlay(&hint, true);
     let frame = gtk::Frame::builder().hexpand(true).child(&overlay).build();
     (frame, hint)
 }

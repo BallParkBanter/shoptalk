@@ -402,7 +402,8 @@ impl ComposerField {
         for (id, name) in files {
             let label = gtk::Label::builder()
                 .label(name)
-                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .max_width_chars(24)
                 .build();
             let remove = gtk::Button::builder()
