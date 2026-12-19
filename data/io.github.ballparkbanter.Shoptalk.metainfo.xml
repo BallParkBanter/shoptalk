@@ -42,6 +42,11 @@
   </supports>
 
   <releases>
+    <release version="0.6.12" date="2026-12-18">
+      <description>
+        <p>Buttons and menus on bot cards show and work, such as Stop on a working card and the answers on a question card.</p>
+      </description>
+    </release>
     <release version="0.6.11" date="2026-12-15">
       <description>
         <p>Names, titles, file names and the message box hint wrap to a new line instead of being cut off with "…".</p>

@@ -171,6 +171,8 @@ struct App {
     /// `/v1/events` cursor; bumped on every call change.
     cursor: watch::Sender<i64>,
     http: reqwest::Client,
+    /// Taps on card buttons, by `post/action` (shoptalk #42).
+    taps: Mutex<std::collections::BTreeMap<String, u32>>,
     /// This server's own origin, which join URLs (and so the media API) use.
     public_url: String,
     livekit_url: String,
@@ -1380,6 +1382,8 @@ pub fn osk_set_visible(visible: bool) {\n\
         set_post(app, &p["id"], |v| v["props"] = webhook(json!({})));
     }
 
+    seed_card_buttons(app);
+
     // build-logs: 40 posts of everything the Markdown renderer draws, for the
     // speed gate to scroll through.
     let samples = [
@@ -1408,6 +1412,160 @@ pub fn osk_set_visible(visible: bool) {\n\
                 });
                 apply_reaction(app, &post_id, &reaction, true);
             }
+        }
+    }
+}
+
+/// Cards with buttons in family-app (shoptalk #42), shaped like the bridge
+/// bot's. Taps are tested here only: on the real server Stop ends a session.
+fn seed_card_buttons(app: &App) {
+    let card = |text: &str, root: &str, actions: Value| {
+        let p = app.add_post(FAMILY, RIG_BOT, "", root);
+        set_post(app, &p["id"], |v| {
+            v["props"] = json!({"from_webhook": "true", "from_bot": "true", "attachments": [
+                {"color": "#3DB887", "text": text, "actions": actions}
+            ]});
+        });
+        p
+    };
+    let button = |id: &str, name: &str, style: &str| json!({"id": id, "name": name, "style": style, "type": "button"});
+    card(
+        "Which color should the button be?",
+        "",
+        json!([
+            button("blue", ":large_blue_circle: Blue", "primary"),
+            button("gray", "Gray", "default"),
+            button("red", "Red", "danger"),
+            button("long", "Use the same color as the Mattermost app, and ask me again later if it looks wrong", "default"),
+            {"id": "odd", "name": "Never drawn", "type": "slider"},
+        ]),
+    );
+    card(
+        "What should play next?",
+        "",
+        json!([{"id": "song", "name": "Choose a song", "type": "select", "options": [
+            {"text": "Salt in the Wires", "value": "1"},
+            {"text": "Low Tide", "value": "2"},
+            {"text": "The Long Way Around the Harbor, Part Two (Live at the Old Post Office)", "value": "3"}
+        ]}]),
+    );
+    card("This card always says no.", "", json!([button("failbtn", "This one fails", "danger")]));
+    let root = app.add_post(FAMILY, ME, "Please run the long check.", "");
+    let root_id = root["id"].as_str().unwrap_or_default();
+    card(WORKING, root_id, json!([button("stopthread", "Stop", "primary")]));
+    card(WORKING, "", json!([button("stopbtn", "Stop", "primary")]));
+}
+
+const WORKING: &str = ":hourglass_flowing_sand: Working... (12s)";
+
+/// Changes a post and tells every client, as the bridge bot's edits do.
+fn edit_post(app: &App, post_id: &str, f: impl FnOnce(&mut Value)) {
+    let changed = {
+        let mut db = app.db.lock().unwrap();
+        let Some(post) = db.posts.iter_mut().find(|x| x.v["id"] == *post_id) else {
+            return;
+        };
+        f(&mut post.v);
+        post.v["update_at"] = json!(now().max(post.v["update_at"].as_i64().unwrap_or(0) + 1));
+        post.v.clone()
+    };
+    app.emit(
+        "post_edited",
+        json!({ "post": changed.to_string() }),
+        json!({ "channel_id": changed["channel_id"] }),
+    );
+}
+
+fn card_error(status: StatusCode, message: &str) -> (StatusCode, Json<Value>) {
+    (
+        status,
+        Json(json!({"id": "api.post.do_action.error", "message": message, "status_code": status.as_u16()})),
+    )
+}
+
+/// `POST /posts/{post}/actions/{action}`: a tap on a card's button.
+async fn card_action(
+    State(app): State<Arc<App>>,
+    Path((post_id, action_id)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    *app.taps
+        .lock()
+        .unwrap()
+        .entry(format!("{post_id}/{action_id}"))
+        .or_default() += 1;
+    let action = {
+        let db = app.db.lock().unwrap();
+        db.posts.iter().find(|x| x.v["id"] == *post_id).and_then(|x| {
+            x.v["props"]["attachments"][0]["actions"]
+                .as_array()?
+                .iter()
+                .find(|a| a["id"] == *action_id)
+                .cloned()
+        })
+    };
+    let Some(action) = action else {
+        return card_error(StatusCode::NOT_FOUND, "That action does not exist.");
+    };
+    if action_id == "failbtn" {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        return card_error(StatusCode::BAD_REQUEST, "The bot did not answer.");
+    }
+    if action_id.starts_with("stop") {
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(stop_ms())).await;
+            edit_post(&app, &post_id, |v| {
+                v["message"] = json!(":white_check_mark: Done.");
+                v["props"]["attachments"] = json!([]);
+            });
+        });
+    } else {
+        let option = body["selected_option"].as_str().unwrap_or_default();
+        let chosen = action["options"]
+            .as_array()
+            .and_then(|all| all.iter().find(|o| o["value"] == *option))
+            .map_or(action["name"].clone(), |o| o["text"].clone());
+        edit_post(&app, &post_id, |v| {
+            let card = &mut v["props"]["attachments"][0];
+            card["text"] = json!(format!("You chose: {}", chosen.as_str().unwrap_or_default()));
+            card["actions"] = json!([]);
+        });
+    }
+    (StatusCode::OK, Json(json!({"status": "OK", "trigger_id": "t"})))
+}
+
+/// How long Stop takes to show (`MM_STOP_MS`), so a busy button can be looked at.
+fn stop_ms() -> u64 {
+    std::env::var("MM_STOP_MS").ok().and_then(|s| s.parse().ok()).unwrap_or(1500)
+}
+
+/// `GET /debug/action-taps`: how many requests each button got.
+async fn action_taps(State(app): State<Arc<App>>) -> Json<Value> {
+    Json(json!(*app.taps.lock().unwrap()))
+}
+
+/// `MM_WORKING_TICK=1`: the Working cards count up, as the real bot's do, four
+/// times a second so a test meets an edit under every tap.
+async fn working_tick(app: Arc<App>) {
+    for n in 13.. {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let cards: Vec<String> = {
+            let db = app.db.lock().unwrap();
+            db.posts
+                .iter()
+                .filter(|x| {
+                    x.v["props"]["attachments"][0]["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("Working..."))
+                })
+                .filter_map(|x| x.v["id"].as_str().map(String::from))
+                .collect()
+        };
+        for id in cards {
+            edit_post(&app, &id, |v| {
+                v["props"]["attachments"][0]["text"] =
+                    json!(format!(":hourglass_flowing_sand: Working... ({n}s)"));
+            });
         }
     }
 }
@@ -1498,6 +1656,7 @@ async fn main() {
         gomon: Mutex::default(),
         cursor: watch::channel(0).0,
         http: reqwest::Client::new(),
+        taps: Mutex::default(),
         public_url: format!("http://{address}"),
         livekit_url: std::env::var("LIVEKIT_URL")
             .unwrap_or_else(|_| "ws://127.0.0.1:7880".to_string()),
@@ -1505,6 +1664,9 @@ async fn main() {
     let thread_root = seed(&app);
     gomon::seed(&app);
     tokio::spawn(colleague(app.clone(), thread_root));
+    if std::env::var_os("MM_WORKING_TICK").is_some() {
+        tokio::spawn(working_tick(app.clone()));
+    }
     tokio::spawn(gomon::ring_later(app.clone()));
 
     let api = Router::new()
@@ -1546,6 +1708,8 @@ async fn main() {
         .route("/channels/members/me/view", post(view_channel))
         .route("/posts", post(create_post))
         .route("/posts/{post}/thread", get(post_thread))
+        .route("/posts/{post}/actions/{action}", post(card_action))
+        .route("/debug/action-taps", get(action_taps))
         .route("/reactions", post(add_reaction))
         .route(
             "/users/{user}/posts/{post}/reactions/{emoji}",
@@ -1572,4 +1736,76 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(&address).await.unwrap();
     println!("fake Mattermost on http://{address} — any username and password will do");
     axum::serve(listener, router).await.unwrap();
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+
+    fn app() -> Arc<App> {
+        let app = Arc::new(App {
+            db: Mutex::new(Db::default()),
+            events: broadcast::channel(64).0,
+            conn: AtomicI64::new(1),
+            gomon: Mutex::default(),
+            cursor: watch::channel(0).0,
+            http: reqwest::Client::new(),
+            taps: Mutex::default(),
+            public_url: String::new(),
+            livekit_url: String::new(),
+        });
+        seed_card_buttons(&app);
+        app
+    }
+
+    /// The post that carries this action.
+    fn post_with(app: &App, action: &str) -> Value {
+        let db = app.db.lock().unwrap();
+        db.posts
+            .iter()
+            .map(|p| p.v.clone())
+            .find(|v| v["props"]["attachments"][0]["actions"].to_string().contains(&format!("\"{action}\"")))
+            .unwrap()
+    }
+
+    fn now_of(app: &App, id: &Value) -> Value {
+        let db = app.db.lock().unwrap();
+        db.posts.iter().find(|p| p.v["id"] == *id).unwrap().v.clone()
+    }
+
+    async fn tap(app: &Arc<App>, post: &Value, action: &str, option: &str) -> StatusCode {
+        let path = (post["id"].as_str().unwrap().to_string(), action.to_string());
+        card_action(State(app.clone()), Path(path), Json(json!({"selected_option": option}))).await.0
+    }
+
+    #[tokio::test]
+    async fn stop_turns_the_card_into_done() {
+        let app = app();
+        let p = post_with(&app, "stopbtn");
+        assert_eq!(tap(&app, &p, "stopbtn", "").await, StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(1700)).await;
+        let after = now_of(&app, &p["id"]);
+        assert_eq!(after["message"], ":white_check_mark: Done.");
+        assert_eq!(after["props"]["attachments"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_failing_or_unknown_button_changes_nothing() {
+        let app = app();
+        let p = post_with(&app, "failbtn");
+        assert_eq!(tap(&app, &p, "failbtn", "").await, StatusCode::BAD_REQUEST);
+        assert_eq!(tap(&app, &p, "nope", "").await, StatusCode::NOT_FOUND);
+        assert_eq!(now_of(&app, &p["id"]), p);
+    }
+
+    #[tokio::test]
+    async fn a_menu_choice_is_named_and_taps_are_counted() {
+        let app = app();
+        let p = post_with(&app, "song");
+        tap(&app, &p, "song", "2").await;
+        assert_eq!(now_of(&app, &p["id"])["props"]["attachments"][0]["text"], "You chose: Low Tide");
+        tap(&app, &p, "song", "2").await;
+        let taps = action_taps(State(app.clone())).await.0;
+        assert_eq!(taps[format!("{}/song", p["id"].as_str().unwrap())], 2);
+    }
 }

@@ -207,6 +207,74 @@ pub struct MessageAttachment {
     /// A small picture beside the text (a poster, a logo).
     #[serde(default, deserialize_with = "null_as_default")]
     pub thumb_url: String,
+    /// The buttons and menus under the card (shoptalk #42).
+    #[serde(default, deserialize_with = "each_that_parses")]
+    pub actions: Vec<AttachmentAction>,
+}
+
+impl MessageAttachment {
+    /// The actions this client can draw and send: buttons, and menus that
+    /// bring their own options (one that lists users or channels does not).
+    pub fn usable_actions(&self) -> impl Iterator<Item = &AttachmentAction> {
+        self.actions.iter().filter(|a| {
+            !a.id.is_empty()
+                && !a.name.is_empty()
+                && match a.r#type.as_str() {
+                    "button" | "" => true,
+                    "select" => !a.options.is_empty(),
+                    _ => false,
+                }
+        })
+    }
+}
+
+/// A list whose broken entries are left out, rather than one of them dropping
+/// the whole card.
+fn each_that_parses<'de, D, T>(de: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let list = match serde_json::Value::deserialize(de)? {
+        serde_json::Value::Array(list) => list,
+        _ => Vec::new(),
+    };
+    Ok(list
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect())
+}
+
+/// A button or a menu on a card (`model.PostAction`). Where a tap goes is the
+/// server's business; the client only names the action.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct AttachmentAction {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub id: String,
+    /// `"button"` or `"select"`; empty means a button.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub r#type: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub disabled: bool,
+    /// `default`, `primary`, `success`, `good`, `warning`, `danger`, or a
+    /// `#rrggbb` color.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub style: String,
+    #[serde(default, deserialize_with = "each_that_parses")]
+    pub options: Vec<ActionOption>,
+    /// Sent back with the tap when the server gave one.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub cookie: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct ActionOption {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub text: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub value: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -649,5 +717,77 @@ mod null_card_tests {
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].text, "**Update failed**");
         assert!(cards[0].fields.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod card_action_tests {
+    use super::*;
+
+    fn card(actions: serde_json::Value) -> MessageAttachment {
+        let post: Post = serde_json::from_value(serde_json::json!({
+            "id": "p", "message": "",
+            "props": {"attachments": [{"text": "Working", "actions": actions}]}
+        }))
+        .unwrap();
+        post.attachments().remove(0)
+    }
+
+    fn names(card: &MessageAttachment) -> Vec<&str> {
+        card.usable_actions().map(|a| a.name.as_str()).collect()
+    }
+
+    #[test]
+    fn the_stop_button_parses() {
+        let c = card(serde_json::json!([
+            {"id": "stopbtn", "name": "Stop", "style": "primary", "type": "button"}
+        ]));
+        let a = c.usable_actions().next().unwrap();
+        assert_eq!((a.id.as_str(), a.name.as_str()), ("stopbtn", "Stop"));
+        assert_eq!(a.style, "primary");
+    }
+
+    #[test]
+    fn no_actions_is_an_empty_list_and_the_card_stays() {
+        assert!(card(serde_json::Value::Null).actions.is_empty());
+        let post: Post = serde_json::from_value(serde_json::json!({
+            "id": "p", "props": {"attachments": [{"text": "Plain"}]}
+        }))
+        .unwrap();
+        let cards = post.attachments();
+        assert_eq!(cards[0].text, "Plain");
+        assert!(cards[0].actions.is_empty());
+    }
+
+    #[test]
+    fn several_keep_their_order_and_whole_names() {
+        let long = "\u{1f680} Use the same color as the Mattermost app, and ask me again later";
+        let c = card(serde_json::json!([
+            {"id": "a", "name": long, "type": "button"}, {"id": "b", "name": "No"},
+        ]));
+        assert_eq!(names(&c), [long, "No"]);
+    }
+
+    #[test]
+    fn a_menu_brings_its_options() {
+        let c = card(serde_json::json!([{"id": "s", "name": "Choose", "type": "select",
+            "options": [{"text": "First", "value": "1"}, {"text": "Second", "value": "2"}]}]));
+        let a = c.usable_actions().next().unwrap();
+        assert_eq!(a.options[1].text, "Second");
+        assert_eq!(a.options[1].value, "2");
+    }
+
+    #[test]
+    fn what_cannot_be_used_or_read_is_left_out() {
+        let c = card(serde_json::json!([
+            "nonsense",
+            {"id": "x", "name": "Odd", "type": "slider"},
+            {"id": "", "name": "No id"},
+            {"id": "y", "name": ""},
+            {"id": "u", "name": "Pick a person", "type": "select", "data_source": "users"},
+            {"id": "ok", "name": "Fine", "type": "button"}
+        ]));
+        assert_eq!(c.text, "Working");
+        assert_eq!(names(&c), ["Fine"]);
     }
 }

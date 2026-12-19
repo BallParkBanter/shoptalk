@@ -300,6 +300,8 @@ pub struct MessageActions {
     pub open_channel_by_name: Rc<dyn Fn(String)>,
     /// A clicked `#hashtag`: search for it.
     pub search: Rc<dyn Fn(String)>,
+    /// A tapped button, or a choice from a menu, on a bot's card.
+    pub card_action: Rc<dyn Fn(super::card_buttons::CardTap)>,
 }
 
 /// The overflow menu's entries. One enum rather than one callback each: they
@@ -559,7 +561,7 @@ pub fn build(
     // A webhook or plugin card. These usually come with an empty message, so
     // ignoring them renders nothing at all for the message.
     for card in post.attachments() {
-        body.append(&attachment_card(&card, avatars, actions));
+        body.append(&attachment_card(post, &card, avatars, actions));
     }
 
     // Pictures named by a link (shoptalk #9): a bare image URL, which the
@@ -1221,6 +1223,7 @@ fn call_card(post: &Post, actions: &MessageActions) -> gtk::Widget {
 }
 
 fn attachment_card(
+    post: &Post,
     card: &mattermost_api::models::MessageAttachment,
     avatars: &Avatars,
     actions: &MessageActions,
@@ -1318,6 +1321,9 @@ fn attachment_card(
         content.append(&first);
     }
 
+    if let Some(buttons) = super::card_buttons::row(post, card, &actions.card_action) {
+        content.append(&buttons);
+    }
     if !card.footer.is_empty() {
         content.append(&line(&card.footer, &["caption", "dim-label"]));
     }
@@ -3636,6 +3642,7 @@ mod responsive_width_tests {
                 show_profile_by_handle: Rc::new(|_, _| {}),
                 open_channel_by_name: Rc::new(|_| {}),
                 search: Rc::new(|_| {}),
+                card_action: Rc::new(|_| {}),
             };
             // The demo's table post, in a row as the feed builds it.
             let state = crate::demo::state();

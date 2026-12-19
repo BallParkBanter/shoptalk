@@ -18,6 +18,7 @@ mod animated;
 mod autocomplete;
 mod bench;
 mod browser;
+mod card_buttons;
 mod call_dock;
 
 mod channel_list;
@@ -2308,11 +2309,44 @@ impl Ui {
                 let ui = self.clone();
                 Rc::new(move |terms| ui.search(terms))
             },
+            card_action: {
+                let ui = self.clone();
+                Rc::new(move |tap| ui.card_action(tap))
+            },
             show_profile: {
                 let ui = self.clone();
                 Rc::new(move |user_id, anchor| ui.show_profile(&user_id, &anchor))
             },
         }
+    }
+
+    /// A tap on a card's button (shoptalk #42): one request, the card busy
+    /// until the bot edits it. A failure says so and gives the button back.
+    fn card_action(self: &Rc<Self>, tap: card_buttons::CardTap) {
+        let post = self.state.borrow().post(&tap.post_id);
+        let Some(post) = post else {
+            self.toast("That message is no longer here");
+            return;
+        };
+        if !card_buttons::start(&post, &tap.action_id) {
+            return; // The first tap is still on its way.
+        }
+        let client = self.state.borrow().client.clone();
+        let ui = self.clone();
+        runtime::spawn(
+            async move {
+                let sent = client
+                    .do_post_action(&tap.post_id, &tap.action_id, &tap.option, &tap.cookie)
+                    .await;
+                (tap.post_id, sent)
+            },
+            move |(post_id, sent)| {
+                if let Err(e) = sent {
+                    card_buttons::finish(&post_id);
+                    ui.toast_error("That button did not work", &e);
+                }
+            },
+        );
     }
 
     /// Redraws only the message surfaces — used when something cosmetic lands,
@@ -7431,6 +7465,26 @@ impl Ui {
             // An LLM answer being written a token at a time.
             if name.strip_prefix(crate::agents::WS_PREFIX) == Some("postupdate") {
                 self.apply_stream_update(data);
+                return;
+            }
+        }
+
+        // A bot edits its working card every few seconds. An edit rebuilds the
+        // row, and a button that goes away under a finger loses the tap, so
+        // the edit waits until the finger is up (shoptalk #42).
+        if let Event::PostEdited(post) = &event {
+            if card_buttons::finger_on(&post.id) {
+                let ui = self.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
+                    let newer = matches!(&event, Event::PostEdited(p) if ui
+                        .state
+                        .borrow()
+                        .post(&p.id)
+                        .is_some_and(|now| now.update_at > p.update_at));
+                    if !newer {
+                        ui.apply_event(event);
+                    }
+                });
                 return;
             }
         }

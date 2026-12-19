@@ -1293,6 +1293,26 @@ impl Client {
             .await
     }
 
+    /// `POST /posts/{post}/actions/{action}`: a tap on a card's button, or a
+    /// choice from its menu (`selected_option`). What happens next arrives as
+    /// an edit of the post.
+    pub async fn do_post_action(
+        &self,
+        post_id: &str,
+        action_id: &str,
+        selected_option: &str,
+        cookie: &str,
+    ) -> Result<()> {
+        let path = format!("/posts/{post_id}/actions/{action_id}");
+        let body = serde_json::json!({
+            "selected_option": selected_option,
+            "cookie": cookie,
+        });
+        self.send(self.request(Method::POST, &self.api(&path)).json(&body))
+            .await?;
+        Ok(())
+    }
+
     /// `GET /channels/{channel}/pinned` — every pinned post, unpaged.
     pub async fn pinned_posts(&self, channel_id: &str) -> Result<PostList> {
         self.get(&format!("/channels/{channel_id}/pinned"), "pinned posts")
